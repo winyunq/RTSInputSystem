@@ -1,0 +1,39 @@
+{
+  "audience": "developer",
+  "developer_declarations": 384,
+  "developer_files": [
+    "Source/RTSInputSystem/Public/Commands/RTSCommandRequirements.h",
+    "Source/RTSInputSystem/Public/Commands/RTSTimedCommand.h",
+    "Source/RTSInputSystem/Public/Data/RTSBuiltinCommandButton.h",
+    "Source/RTSInputSystem/Public/Data/RTSCmd_SubMenu.h",
+    "Source/RTSInputSystem/Public/Data/RTSCommandButton.h",
+    "Source/RTSInputSystem/Public/Data/RTSCommandGridAsset.h",
+    "Source/RTSInputSystem/Public/Interfaces/RTSCommandInterface.h",
+    "Source/RTSInputSystem/Public/Interfaces/RTSCommandProgressController.h",
+    "Source/RTSInputSystem/Public/Interfaces/RTSCommandProgressProvider.h",
+    "Source/RTSInputSystem/Public/RTSCamera.h",
+    "Source/RTSInputSystem/Public/RTSCommandSubsystem.h",
+    "Source/RTSInputSystem/Public/RTSInputPanelSettings.h",
+    "Source/RTSInputSystem/Public/RTSInputSystem.h",
+    "Source/RTSInputSystem/Public/RTSMinimalHUD.h",
+    "Source/RTSInputSystem/Public/RTSMoveNavigationProvider.h",
+    "Source/RTSInputSystem/Public/RTSSelectionStructs.h",
+    "Source/RTSInputSystem/Public/RTSSelectionSubsystem.h",
+    "Source/RTSInputSystem/Public/RTSSelector.h",
+    "Source/RTSInputSystem/Public/UI/RTSActiveGroupWidget.h",
+    "Source/RTSInputSystem/Public/UI/RTSCommandButtonWidget.h",
+    "Source/RTSInputSystem/Public/UI/RTSCommanderGridWidget.h",
+    "Source/RTSInputSystem/Public/UI/RTSControlGroupButton.h",
+    "Source/RTSInputSystem/Public/UI/RTSUnitPanelWidget.h"
+  ],
+  "index": "D:/UE5Project/Winyunq/Plugins/RTSInputSystem/Documentation/Website/index.html",
+  "languages": [
+    "zh-CN"
+  ],
+  "output": "D:/UE5Project/Winyunq/Plugins/RTSInputSystem/Documentation/Website",
+  "path": "D:/UE5Project/Winyunq/Plugins/RTSInputSystem/Documentation/Website/index.html",
+  "publication": "local",
+  "source_only": true,
+  "status": "generated",
+  "version": "0.21.0"
+}
