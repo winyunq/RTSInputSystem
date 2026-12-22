@@ -64,13 +64,10 @@ private:
 	UPROPERTY(Transient)
 	TObjectPtr<UHorizontalBox> ControlGroupGrid;
 
-	FMargin FormationEdgePadding;
-
 	/**
-	 * @brief 计算编队列表的槽位宽高和间距。
-	 * @details 用命令面板按钮宽高比、外围留白和当前设置共同限制槽位宽度，再按同一宽高比计算高度。
+	 * @brief 计算槽位宽高并返回编队栏的总宽度。
 	 */
-	void ApplyFormationSettings();
-	void BuildSlotPool();
+	float ApplyFormationSettings();
+	void BuildSlotPool(float StripWidth);
 	void RefreshControlGroups(const FRTSControlGroupsView& View);
 };

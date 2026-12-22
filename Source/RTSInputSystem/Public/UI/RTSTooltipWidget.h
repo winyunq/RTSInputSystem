@@ -115,4 +115,32 @@ private:
 	void ApplyConfiguredStyle();
 	void SetCostRows(const TArray<FRTSCommandCost>& Costs);
 	void SetEffectRows(const TArray<FRTSCommandTooltipRow>& Rows);
+
+    public:
+	static URTSTooltipWidget* CreateTextTooltip(UUserWidget* Owner, const FText& Title,
+		const FText& Description, UTexture2D* Icon = nullptr)
+	{
+		if (Title.IsEmpty() && Description.IsEmpty())
+		{
+			return nullptr;
+		}
+
+		static TWeakObjectPtr<UClass> TooltipClass;
+		if (!TooltipClass.IsValid())
+		{
+			TooltipClass = LoadClass<URTSTooltipWidget>(nullptr,
+				TEXT("/Game/UI/HeadUpDisplay/ControlGird/ButtonMessage.ButtonMessage_C"));
+		}
+		if (TooltipClass.IsValid())
+		{
+			if (URTSTooltipWidget* Widget = CreateWidget<URTSTooltipWidget>(Owner, TooltipClass.Get()))
+			{
+				FRTSCommandState Detail;
+				Detail.Description = Description;
+				Widget->SetTooltipContent(Title, Detail, Icon);
+				return Widget;
+			}
+		}
+		return nullptr;
+	};
 };

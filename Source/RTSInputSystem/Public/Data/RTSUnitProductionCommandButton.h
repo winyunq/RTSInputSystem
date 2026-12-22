@@ -24,6 +24,9 @@
  * 按钮配置 → 生产单位定义
  * 单位资产 + 数量 + 时间 + 间距 → 生产执行入口
  * ```
+ * @par Example / 用例
+ * 二次开发项目可直接继承此类（或创建 DataAsset 子类），填入 UnitId、UnitConfig、TrainTime 与资源消耗，即可同时接入命令面板按钮与生产进度队列。
+ * @ProductDocument
  */
 UCLASS(Abstract, Blueprintable)
 class RTSINPUTSYSTEM_API URTSUnitProductionCommandButton : public URTSBuiltinCommandButton

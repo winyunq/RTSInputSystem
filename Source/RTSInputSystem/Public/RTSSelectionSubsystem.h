@@ -20,6 +20,7 @@
 #include "RTSSelectionStructs.h"
 #include "MassEntityTypes.h"
 #include "MassAPIStructs.h"
+struct FStreamableHandle;
 #include "RTSSelectionSubsystem.generated.h"
 
 class AActor;
@@ -138,6 +139,14 @@ public:
 	// Subsystem interface
 	virtual void Initialize(FSubsystemCollectionBase& Collection) override;
 	virtual void Deinitialize() override;
+
+	/**
+	 * @brief 在子系统/地图初始化阶段预加载配置的网格、图标与语音资产，避免运行期热路径 LoadSynchronous 卡顿。
+	 * @warning 严禁删除预加载或把 LoadSynchronous 放回选区/发令热路径。
+	 */
+	void PreloadConfiguredAssets();
+
+	TSharedPtr<FStreamableHandle> PreloadedAssetsHandle;
 
 	/**
 	 * @brief Update the local player's Actor and Mass entity selection. / 更新本地玩家选中的 Actor 和 Mass 实体。
@@ -397,6 +406,7 @@ public:
 	UObject* GetActiveCommandContext() const;
 
 	/** Resolves the objects represented by a UI group when that UI establishes its binding. */
+	FRTSUnitData GetSelectedUnitDataAt(int32 Index) const;
 	TArray<FRTSUnitData> GetUnitGroupMembers(const FString& GroupKey) const;
 	static void AddOrUpdateSummaryGroup(TMap<FString, FRTSUnitData>& GroupMap, const FRTSUnitData& Data);
 
@@ -591,6 +601,7 @@ private:
 	// Cycle State
 	UPROPERTY()
 	TArray<FString> AvailableGroupKeys;
+	TMap<FString, int32> MassSelectionGroupIndices;
 	
     UPROPERTY()
     TObjectPtr<class URTSCommandGridAsset> DefaultGridNative;
@@ -636,6 +647,7 @@ private:
     static inline TOptional<bool> (*ConfirmConstructionPlacement)(
         UObject*, const FGameplayTag&, const FVector&,
         TArrayView<const TSharedPtr<FRTSSelectionView>>, bool) = nullptr;
+
 };
 
 

@@ -27,6 +27,10 @@ class RTSINPUTSYSTEM_API URTSCommandProgressController : public UInterface
  * 进度项 → 准备 → 开始 → 完成
  * 取消请求 / 容量变化 → 业务对象处理
  * ```
+ * @par Example / 用例
+ * 玩家在星际风格 HUD 点击进度队列里的按钮时，UI 仅向此接口发送 RequestCancelCommandProgressItem(ItemId)；
+ * 二次开发项目的业务层在 ResolveCommandProgressItem(Item, bCancelled) 中处理资源返还、队列递补或单位生成。
+ * @ProductDocument
  */
 class RTSINPUTSYSTEM_API IRTSCommandProgressController
 {

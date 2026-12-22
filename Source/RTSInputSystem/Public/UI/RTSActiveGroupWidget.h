@@ -84,6 +84,15 @@ protected:
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "RTS Selection|Portrait", meta = (ClampMin = "1.0", ClampMax = "1.08"))
 	float PortraitFramingPadding = 1.04f;
 
+	/**
+	 * @brief 3D 实时头像离屏捕获频率（Hz），默认 24 Hz。
+	 * @warning 严禁移除节流改为每帧无条件调用 CaptureSceneDeferred()。
+	 */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = "RTS Selection|Portrait", meta = (ClampMin = "1.0", ClampMax = "120.0"))
+	float PortraitCaptureRateHz = 24.0f;
+
+	float PortraitCaptureAccumulator = 0.0f;
+
 	UPROPERTY(Transient)
 	TObjectPtr<USceneCaptureComponent2D> PortraitCaptureComponent;
 

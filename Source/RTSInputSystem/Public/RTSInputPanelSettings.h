@@ -12,6 +12,7 @@
 #include "Materials/MaterialInterface.h"
 #include "Sound/SoundBase.h"
 #include "UObject/SoftObjectPtr.h"
+#include "RTSUnitTypeProtocol.h"
 #include "RTSInputPanelSettings.generated.h"
 
 class AActor;
@@ -282,9 +283,9 @@ public:
 	UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "RTS Mission Panel", meta = (ClampMin = "1"))
 	int32 MissionRichTextMinimumFontSize = 48;
 
-	/** Selection counts above this value are exposed as grouped unit-type summaries instead of individual list items. */
+	/** Mixed selections above this count are displayed as unit-type summaries. */
 	UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "RTS Selection Panel", meta = (ClampMin = "1"))
-	int32 SelectionSummaryThreshold = 16;
+	int32 SelectionSummaryThreshold = 64;
 
 	/**
 	 * Legacy compatibility toggle. Project move orders are submitted as Direct
@@ -455,6 +456,14 @@ public:
 	UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "RTS Selection Feedback")
 	bool bEnableStrategyMouseCursor = true;
 
+	/** Locks the pointer inside the game viewport during active RTS play (StarCraft 2 style). */
+	UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "RTS Selection Feedback")
+	bool bLockMouseToViewport = true;
+
+	/** Display size (in Slate units) of the procedural StarCraft 2-style software cursor widgets. */
+	UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "RTS Selection Feedback", meta = (ClampMin = "32.0", ClampMax = "96.0"))
+	float StrategyMouseCursorSize = 56.0f;
+
 	/** Changes the cursor and previews the single selectable currently under it. */
 	UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "RTS Selection Feedback")
 	bool bEnableSelectableHoverPreview = true;
@@ -539,38 +548,93 @@ public:
 	int32 MaxSelectedTaskRouteLines = 32;
 
 	double GetPlayerSettingNumber(const FName GetterFunctionName, const double DefaultValue) const;
+
+    UPROPERTY(Config, EditAnywhere, Category = "RTS Selection|Weapon")
+	TMap<FName, FName> WeaponPresentationByType;
+
+    UPROPERTY(Config, EditAnywhere, Category = "RTS Selection|Weapon")
+	TMap<FName, FText> WeaponPresentationNames;
+
+    UPROPERTY(Config, EditAnywhere, Category = "RTS Selection|Weapon")
+	TMap<FName, TSoftObjectPtr<UTexture2D>> WeaponPresentationIcons;
+
+    UPROPERTY(Config, EditAnywhere, Category = "Unit Presentation")
+    TMap<FName, TSoftObjectPtr<UTexture2D>> ArmorPresentationIcons;
+
+    UPROPERTY(Config, EditAnywhere, Category = "Unit Presentation")
+    TMap<FName, FText> ArmorPresentationNames;
+
+	/**
+	 * @brief 以下 UI 类/资产与追踪参数均由 INI / 项目设置统一配置，C++ 侧严禁硬编码 /Game/... 路径或反向写回配置。
+	 */
+	UPROPERTY(Config, EditAnywhere, Category = "RTS UI Assets")
+	TSoftClassPtr<class UUserWidget> CommandButtonWidgetClass = TSoftClassPtr<class UUserWidget>(
+		FSoftObjectPath(TEXT("/Game/UI/HeadUpDisplay/ControlGird/CommandButton.CommandButton_C")));
+
+	UPROPERTY(Config, EditAnywhere, Category = "RTS UI Assets")
+	TSoftClassPtr<class UUserWidget> ControlGridWidgetClass = TSoftClassPtr<class UUserWidget>(
+		FSoftObjectPath(TEXT("/Game/UI/HeadUpDisplay/ControlGird/ControlGrid.ControlGrid_C")));
+
+	UPROPERTY(Config, EditAnywhere, Category = "RTS UI Assets")
+	TSoftClassPtr<class UUserWidget> UnitIconWidgetClass = TSoftClassPtr<class UUserWidget>(
+		FSoftObjectPath(TEXT("/Game/UI/HeadUpDisplay/UnitDetails/Unit.Unit_C")));
+
+	UPROPERTY(Config, EditAnywhere, Category = "RTS UI Assets")
+	TSoftClassPtr<class UUserWidget> TooltipWidgetClass = TSoftClassPtr<class UUserWidget>(
+		FSoftObjectPath(TEXT("/Game/UI/HeadUpDisplay/ControlGird/ButtonMessage.ButtonMessage_C")));
+
+	UPROPERTY(Config, EditAnywhere, Category = "RTS UI Assets")
+	TSoftClassPtr<class UUserWidget> TopSelectWidgetClass = TSoftClassPtr<class UUserWidget>(
+		FSoftObjectPath(TEXT("/Game/UI/HeadUpDisplay/TopSelect.TopSelect_C")));
+
+	UPROPERTY(Config, EditAnywhere, Category = "RTS UI Assets")
+	TSoftObjectPtr<UMaterialInterface> SelectionSlotFrameMaterial = TSoftObjectPtr<UMaterialInterface>(
+		FSoftObjectPath(TEXT("/Game/UI/HeadUpDisplay/RTSStyle/Materials/M_UI_RTS_SelectionSlotFrame.M_UI_RTS_SelectionSlotFrame")));
+
+	UPROPERTY(Config, EditAnywhere, Category = "RTS UI Assets")
+	TSoftObjectPtr<UTexture2D> DefaultWeaponPresentationIcon = TSoftObjectPtr<UTexture2D>(
+		FSoftObjectPath(TEXT("/Game/UI/HeadUpDisplay/UnitDetails/Weapons/T_UI_WPN_Rifle.T_UI_WPN_Rifle")));
+
+	UPROPERTY(Config, EditAnywhere, Category = "RTS UI Assets")
+	FSoftObjectPath UnitDescriptionsStringTable = FSoftObjectPath(
+		TEXT("/Game/UI/HeadUpDisplay/UnitGallery/ST_UnitDescriptions.ST_UnitDescriptions"));
+
+	UPROPERTY(Config, EditAnywhere, Category = "RTS Command Feedback")
+	TSoftObjectPtr<class UNiagaraSystem> CommandFeedbackAttackFx = TSoftObjectPtr<class UNiagaraSystem>(
+		FSoftObjectPath(TEXT("/Game/Unit/Shared/FX/Command/NS_CommandFeedback_Attack_RTS.NS_CommandFeedback_Attack_RTS")));
+
+	UPROPERTY(Config, EditAnywhere, Category = "RTS Command Feedback")
+	TSoftObjectPtr<class UNiagaraSystem> CommandFeedbackMoveFx = TSoftObjectPtr<class UNiagaraSystem>(
+		FSoftObjectPath(TEXT("/Game/Unit/Shared/FX/Command/NS_CommandFeedback_Move_RTS.NS_CommandFeedback_Move_RTS")));
+
+	/** 池化静态网格右键地面确认特效（星际2风格，无 Niagara，Win64/Web 通用）。 */
+	UPROPERTY(Config, EditAnywhere, Category = "RTS Command Feedback")
+	TSoftObjectPtr<class UStaticMesh> CommandFeedbackMesh = TSoftObjectPtr<class UStaticMesh>(
+		FSoftObjectPath(TEXT("/MassBattle/Demo/UnrealTemplate/TopDownStrategy/TopDown/Cursor/SM_CursorMesh.SM_CursorMesh")));
+
+	UPROPERTY(Config, EditAnywhere, Category = "RTS Command Feedback")
+	TSoftObjectPtr<UMaterialInterface> CommandFeedbackMoveMaterial = TSoftObjectPtr<UMaterialInterface>(
+		FSoftObjectPath(TEXT("/Game/Unit/Shared/Materials/RTS/M_CommandFeedback_Move_RTS.M_CommandFeedback_Move_RTS")));
+
+	UPROPERTY(Config, EditAnywhere, Category = "RTS Command Feedback")
+	TSoftObjectPtr<UMaterialInterface> CommandFeedbackAttackMaterial = TSoftObjectPtr<UMaterialInterface>(
+		FSoftObjectPath(TEXT("/Game/Unit/Shared/Materials/RTS/M_CommandFeedback_Attack_RTS.M_CommandFeedback_Attack_RTS")));
+
+	UPROPERTY(Config, EditAnywhere, Category = "RTS Command Feedback", meta = (ClampMin = "0.1", ClampMax = "5.0"))
+	float CommandFeedbackMeshScale = 0.90f;
+
+	UPROPERTY(Config, EditAnywhere, Category = "RTS Command Feedback", meta = (ClampMin = "1000.0"))
+	float SmartCommandTraceDistance = 1000000.0f;
+
+	UPROPERTY(Config, EditAnywhere, Category = "RTS Command Feedback", meta = (ClampMin = "100.0"))
+	float CommandFeedbackTraceHalfHeight = 4096.0f;
+
+	/** 单选单位详情面板中最多同时显示的行为/状态徽章数量。 */
+	UPROPERTY(Config, EditAnywhere, Category = "RTS Selection|Behavior", meta = (ClampMin = "1", ClampMax = "16"))
+	int32 MaxBehaviorBadgeSlots = 6;
+
+	/** 单选单位详情面板中行为徽章的标准显示尺寸（像素）。 */
+	UPROPERTY(Config, EditAnywhere, Category = "RTS Selection|Behavior", meta = (ClampMin = "16.0", ClampMax = "128.0"))
+	float BehaviorBadgeSize = 32.0f;
 };
 
-/**
- * Resolves country-specific MassBattle implementations into their shared command cards.
- * A command button is the skill: callers must not add a second identity gate.
- */
-namespace RTSUnitTypeProtocol
-{
-	/** Returns the shared settings CDO and lazily restores plugin defaults if the custom config category was not merged. */
-	RTSINPUTSYSTEM_API const URTSInputPanelSettings* GetSettings();
-
-	RTSINPUTSYSTEM_API const FRTSMassUnitTypeProtocol* FindBySubType(
-		const URTSInputPanelSettings* Settings,
-		int32 SubTypeIndex);
-
-	/** Resolves exact asset identity first, then retains SubType as legacy fallback. */
-	RTSINPUTSYSTEM_API const FRTSMassUnitTypeProtocol* FindByNetworkKeyOrSubType(
-		const URTSInputPanelSettings* Settings,
-		FName NetworkKey,
-		int32 SubTypeIndex);
-
-	RTSINPUTSYSTEM_API FName ResolveCommandLoadoutId(
-		const FRTSMassUnitTypeProtocol& Protocol);
-
-	RTSINPUTSYSTEM_API bool ExposesCommandButton(
-		const URTSInputPanelSettings* Settings,
-		const FRTSMassUnitTypeProtocol& Protocol,
-		const FGameplayTag& CommandTag);
-}
-
-namespace RTSUnitTypeProtocol
-{
-	RTSINPUTSYSTEM_API FSoftObjectPath ResolveCountryTankConfig(
-		const UObject* WorldContext, int32 TeamIndex, const FSoftObjectPath& GenericConfig);
-}

@@ -6,7 +6,7 @@
 #include "MassAPISubsystem.h"
 #include "MassAPIFuncLib.h"
 #include "MassBattleStructs.h"
-#include "Tasks/MassBattleBPTaskAgentsMoveTo.h"
+#include "RTSAgentOrderTasks.h"
 #include "Tasks/MassBattleBPTaskAgentsChaseAttack.h"
 #include "FuncLibs/MassBattleFuncLib.h"
 #include "FuncLibs/MassBattleFormationAlgorithms.h"
@@ -61,6 +61,7 @@ namespace
 		default: return TEXT("None");
 		}
 	}
+
 }
 
 void URTSCommandSubsystem::Initialize(FSubsystemCollectionBase& Collection)
@@ -265,18 +266,64 @@ TArray<URTSCommandSubsystem*> URTSCommandSubsystem::GetWorldCommandOwners(UObjec
 
 
 
+/**
+ * @brief 解析选中实体的公共当前命令标签（事件驱动调用，禁止在每帧 Tick 中调用）。
+ * @warning 严禁在实体循环内部重复调用 RequestGameplayTag() 或 GetSubsystem<UMassEntitySubsystem>()。
+ */
 FGameplayTag URTSCommandSubsystem::GetActiveCommandTag(const TArray<FEntityHandle>& Entities) const
 {
+	if (Entities.IsEmpty())
+	{
+		return FGameplayTag::EmptyTag;
+	}
+
+	const UWorld* World = GetWorld();
+	const UMassEntitySubsystem* MassSubsystem = World ? World->GetSubsystem<UMassEntitySubsystem>() : nullptr;
+	if (!MassSubsystem)
+	{
+		return FGameplayTag::EmptyTag;
+	}
+
+	static const FGameplayTag MoveTag = GetCommandTag(MoveTagName);
+	static const FGameplayTag AttackTag = GetCommandTag(AttackTagName);
+	static const FGameplayTag StopTag = GetCommandTag(StopTagName);
+	static const FGameplayTag PatrolTag = GetCommandTag(PatrolTagName);
+	const FMassEntityManager& EntityManager = MassSubsystem->GetEntityManager();
+
 	FGameplayTag CommonTag;
 	bool bHasCommonTag = false;
 
 	for (const FEntityHandle& Entity : Entities)
 	{
-		const FGameplayTag EntityTag = ResolveEntityCommandTag(Entity);
-		if (!EntityTag.IsValid())
+		const FMassEntityHandle NativeEntity = Entity;
+		if (!EntityManager.IsEntityActive(NativeEntity))
 		{
 			continue;
 		}
+		const FEntityFlagFragment* Flags = EntityManager.GetFragmentDataPtr<FEntityFlagFragment>(NativeEntity);
+		const FMoving* Moving = EntityManager.GetFragmentDataPtr<FMoving>(NativeEntity);
+		const bool bMoving = Moving && Moving->bMovingToGoal;
+		const bool bAttacking = Flags
+			&& (Flags->HasFlag(static_cast<EEntityFlags>(EBattleFlags::Attacking))
+				|| Flags->HasFlag(static_cast<EEntityFlags>(EBattleFlags::Chasing))
+				|| Flags->HasFlag(static_cast<EEntityFlags>(EBattleFlags::BPTask_ChaseAttack)));
+		const bool bPatrolling = Flags
+			&& Flags->HasFlag(static_cast<EEntityFlags>(EBattleFlags::Patrolling));
+
+		FGameplayTag EntityTag;
+		if (bAttacking) EntityTag = AttackTag;
+		else if (bPatrolling) EntityTag = PatrolTag;
+		else if (const FGameplayTag* RecordedTag = ActiveCommandTags.Find(Entity))
+		{
+			EntityTag = (*RecordedTag == MoveTag || *RecordedTag == AttackTag || *RecordedTag == PatrolTag)
+				? (bMoving ? *RecordedTag : StopTag)
+				: *RecordedTag;
+		}
+		else
+		{
+			EntityTag = bMoving ? MoveTag : StopTag;
+		}
+
 
 		if (!bHasCommonTag)
 		{
@@ -346,24 +393,19 @@ FGameplayTag URTSCommandSubsystem::ResolveEntityCommandTag(const FEntityHandle& 
 
 void URTSCommandSubsystem::RecordCommandTag(const TArray<FEntityHandle>& Entities, FGameplayTag Tag)
 {
+	UMassAPISubsystem* Mass = UMassAPISubsystem::GetPtr(this);
+	if (!Mass)
+	{
+		return;
+	}
 	for (const FEntityHandle& Entity : Entities)
 	{
-		if (UMassAPIFuncLib::IsValid(this, Entity))
+		if (Mass->IsValid(Entity))
 		{
 			ActiveCommandTags.FindOrAdd(Entity) = Tag;
 		}
 	}
 
-	if (ActiveCommandTags.Num() > 4096)
-	{
-		for (auto It = ActiveCommandTags.CreateIterator(); It; ++It)
-		{
-			if (!UMassAPIFuncLib::IsValid(this, It.Key()))
-			{
-				It.RemoveCurrent();
-			}
-		}
-	}
 }
 
 void URTSCommandSubsystem::ExecuteCommand(
@@ -450,13 +492,27 @@ bool URTSCommandSubsystem::IssueCommandForEntities(UObject* WorldContext, FGamep
 	if (Tag == StopTag || Tag == HoldTag)
 	{
 		ClearReplacedOrders();
-		UMassBattleFuncLib::StopAgentsAllMovement(WorldContext, Entities);
+		URTSAgentOrderState::Stop(WorldContext, Entities);
 		return RecordAccepted(true);
 	}
 	if (Tag == AttackTag && bHasTarget)
 	{
 		return RecordAccepted(IssueAttackTarget(WorldContext, Entities, Target,
 			PrepareAcceptedTasks, bTargetBehaviorsCanInterrupt));
+	}
+	if (Tag == MoveTag && !Location && bHasTarget && !bQueue)
+	{
+		FMBMoveGoal Goal;
+		Goal.GoalType = EMBMoveGoalType::Entity;
+		Goal.GoalEntities.Add(Target);
+		FMBMoveFailCondition FailCondition;
+		FailCondition.StuckTimeLimit = 0.0f;
+		UMassBattleBPTaskAgentsMoveTo* MoveTask = UMassBattleBPTaskAgentsMoveTo::AgentsMoveTo(
+			WorldContext, Entities, MoveTemp(Goal), FMBMoveNavigation(), FailCondition, false);
+		if (!MoveTask) return false;
+		PrepareAcceptedTasks({MoveTask}, nullptr);
+		MoveTask->Activate();
+		return RecordAccepted(true);
 	}
 	if (!Location) return false;
 	if (bQueue)
@@ -497,21 +553,24 @@ void URTSCommandSubsystem::QueueLocationCommand(
 	ERTSMoveNavigationScale NavigationScale)
 {
 	constexpr int32 MaxQueuedCommandsPerEntity = 64;
+	UMassAPISubsystem* Mass = UMassAPISubsystem::GetPtr(this);
+	TArray<FEntityHandle> ImmediateEntities;
+	ImmediateEntities.Reserve(SelectedEntities.Num());
+
 	for (const FEntityHandle& Entity : SelectedEntities)
 	{
-		if (!UMassAPIFuncLib::IsValid(this, Entity))
+		if (!Mass || !Mass->IsValid(Entity))
 		{
 			continue;
 		}
 
-		FQueuedLocationCommand Order;
-		Order.Tag = Tag;
-		Order.Location = Location;
-		Order.bCanInterrupt = bCanInterrupt;
-		Order.NavigationScale = NavigationScale;
-
 		if (ActiveQueuedLocationEntities.Contains(Entity) || IsEntityMoving(Entity))
 		{
+			FQueuedLocationCommand Order;
+			Order.Tag = Tag;
+			Order.Location = Location;
+			Order.bCanInterrupt = bCanInterrupt;
+			Order.NavigationScale = NavigationScale;
 			TArray<FQueuedLocationCommand>& Queue = QueuedLocationCommands.FindOrAdd(Entity);
 			if (Queue.Num() < MaxQueuedCommandsPerEntity)
 			{
@@ -521,22 +580,21 @@ void URTSCommandSubsystem::QueueLocationCommand(
 			continue;
 		}
 
-		const TArray<FEntityHandle> SingleEntity{Entity};
-		if (IssueMoveTo(
-			this,
-			SingleEntity,
-			Location,
-			bCanInterrupt,
-			NavigationScale))
-		{
-			ActiveQueuedLocationEntities.Add(Entity);
-			for (URTSCommandSubsystem* Owner : GetWorldCommandOwners(this))
-			{
-				Owner->RecordCommandTag(SingleEntity, Tag);
-			}
-		}
+		ImmediateEntities.Add(Entity);
 	}
 
+	if (!ImmediateEntities.IsEmpty()
+		&& IssueMoveTo(this, ImmediateEntities, Location, bCanInterrupt, NavigationScale))
+	{
+		for (const FEntityHandle& Entity : ImmediateEntities)
+		{
+			ActiveQueuedLocationEntities.Add(Entity);
+		}
+		for (URTSCommandSubsystem* Owner : GetWorldCommandOwners(this))
+		{
+			Owner->RecordCommandTag(ImmediateEntities, Tag);
+		}
+	}
 }
 
 void URTSCommandSubsystem::ClearQueuedLocationCommands(const TArray<FEntityHandle>& Entities)
@@ -554,10 +612,19 @@ void URTSCommandSubsystem::ClearQueuedLocationCommands(const TArray<FEntityHandl
 void URTSCommandSubsystem::AdvanceQueuedLocationCommands(
 	const TArray<FEntityHandle>& Entities)
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(RTS_AdvanceQueuedLocationCommands);
+	UMassAPISubsystem* Mass = UMassAPISubsystem::GetPtr(this);
+	struct FPendingOrderBatch
+	{
+		FQueuedLocationCommand Order;
+		TArray<FEntityHandle> Entities;
+	};
+	TArray<FPendingOrderBatch> Batches;
+
 	for (const FEntityHandle& Entity : Entities)
 	{
 		ActiveQueuedLocationEntities.Remove(Entity);
-		if (!UMassAPIFuncLib::IsValid(this, Entity))
+		if (!Mass || !Mass->IsValid(Entity))
 		{
 			QueuedLocationCommands.Remove(Entity);
 			ActiveCommandTags.Remove(Entity);
@@ -568,6 +635,7 @@ void URTSCommandSubsystem::AdvanceQueuedLocationCommands(
 		if (!Queue || Queue->IsEmpty())
 		{
 			QueuedLocationCommands.Remove(Entity);
+			OnLocationOrderQueueIdle.Broadcast(Entity);
 			continue;
 		}
 
@@ -578,22 +646,48 @@ void URTSCommandSubsystem::AdvanceQueuedLocationCommands(
 			QueuedLocationCommands.Remove(Entity);
 		}
 
-		const TArray<FEntityHandle> SingleEntity{Entity};
+		FPendingOrderBatch* TargetBatch = Batches.FindByPredicate(
+			[&NextOrder](const FPendingOrderBatch& Candidate)
+			{
+				return Candidate.Order.Tag == NextOrder.Tag
+					&& Candidate.Order.bCanInterrupt == NextOrder.bCanInterrupt
+					&& Candidate.Order.NavigationScale == NextOrder.NavigationScale
+					&& Candidate.Order.Location.Equals(NextOrder.Location, 1.0);
+			});
+		if (!TargetBatch)
+		{
+			TargetBatch = &Batches.AddDefaulted_GetRef();
+			TargetBatch->Order = NextOrder;
+		}
+		TargetBatch->Entities.Add(Entity);
+	}
+
+	if (Batches.IsEmpty())
+	{
+		return;
+	}
+
+	const TArray<URTSCommandSubsystem*> Owners = GetWorldCommandOwners(this);
+	for (const FPendingOrderBatch& Batch : Batches)
+	{
 		if (IssueMoveTo(
 			this,
-			SingleEntity,
-			NextOrder.Location,
-			NextOrder.bCanInterrupt,
-			NextOrder.NavigationScale))
+			Batch.Entities,
+			Batch.Order.Location,
+			Batch.Order.bCanInterrupt,
+			Batch.Order.NavigationScale))
 		{
-			for (URTSCommandSubsystem* Owner : GetWorldCommandOwners(this))
+			for (URTSCommandSubsystem* Owner : Owners)
 			{
-				Owner->RecordCommandTag(SingleEntity, NextOrder.Tag);
+				Owner->RecordCommandTag(Batch.Entities, Batch.Order.Tag);
 			}
 		}
 		else
 		{
-			ActiveQueuedLocationEntities.Remove(Entity);
+			for (const FEntityHandle& Entity : Batch.Entities)
+			{
+				ActiveQueuedLocationEntities.Remove(Entity);
+			}
 		}
 	}
 }
@@ -654,6 +748,7 @@ bool URTSCommandSubsystem::IssueMoveTo(UObject* WorldContext,
 	const FRTSCommandTasksPrepared& TasksPrepared, float AcceptanceRadiusOverride,
 	bool* bNavigationRejected)
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(RTS_IssueMoveTo);
 	// Auto remains unresolved so the original provider compares tactical/city
 	// route costs. Explicit Strategic remains the caller's navigation parameter.
 	TArray<FRTSMoveNavigationBatch> Batches;
@@ -686,12 +781,14 @@ bool URTSCommandSubsystem::IssueMoveTo(UObject* WorldContext,
 	if (!QueueOwner && !Owners.IsEmpty()) QueueOwner = Owners[0];
 	TArray<UMassBattleBPTaskAgentsMoveTo*> MoveTasks;
 	TArray<const FRTSMoveNavigationBatch*> TaskBatches;
+	MoveTasks.Reserve(Batches.Num());
+	TaskBatches.Reserve(Batches.Num());
 	FMBMoveFailCondition MoveFailCondition;
 	// Normal terrain speeds can be below the native stuck threshold. Keep the
 	// original player/strategic order until arrival or replacement.
 	MoveFailCondition.StuckTimeLimit = 0.0f;
-		FAgentTaskVisualizationConfig Visualization;
-			Visualization.bEnabled = false;
+
+
 	for (const FRTSMoveNavigationBatch& Batch : Batches)
 	{
 		if (Batch.Entities.IsEmpty()) continue;
@@ -704,11 +801,11 @@ bool URTSCommandSubsystem::IssueMoveTo(UObject* WorldContext,
 		        {
 		            Goal.Locations.Init(Batch.Goal, Batch.Entities.Num());
 		        }
-		        UE_LOG(LogRTSCommand, Log, TEXT("Move command batch: Units=%d Navigation=%s Layer=%d Goals=%d"),
+		        UE_LOG(LogRTSCommand, Verbose, TEXT("Move command batch: Units=%d Navigation=%s Layer=%d Goals=%d"),
 		            Batch.Entities.Num(), GetNavigationModeName(Batch.Navigation.Mode), Batch.Navigation.FlowFieldLayer.LayerID,
 		            Goal.Locations.Num());
-		if (UMassBattleBPTaskAgentsMoveTo* MoveTask = UMassBattleBPTaskAgentsMoveTo::AgentsMoveTo(
-			WorldContext, Batch.Entities, Goal, Batch.Navigation, MoveFailCondition, bCanInterrupt, Visualization))
+		if (UMassBattleBPTaskAgentsMoveTo* MoveTask = URTSAgentsMoveToTask::Create(
+			WorldContext, Batch.Entities, MoveTemp(Goal), Batch.Navigation, MoveFailCondition, bCanInterrupt))
 		{
 			if (QueueOwner)
 			{
@@ -747,12 +844,8 @@ bool URTSCommandSubsystem::IssueAttackTarget(UObject* WorldContext,
 	const FRTSCommandTasksPrepared& TasksPrepared, bool bTargetBehaviorsCanInterrupt)
 {
 	if (!UMassAPIFuncLib::IsValid(WorldContext, TargetHandle)) return false;
-	FMBMoveFailCondition ChaseFailCondition;
-	ChaseFailCondition.StuckTimeLimit = 0.0f;
-		FAgentTaskVisualizationConfig Visualization;
-			Visualization.bEnabled = false;
-		if (UMassBattleBPTaskAgentsChaseAttack* ChaseTask = UMassBattleBPTaskAgentsChaseAttack::AgentsChaseAttack(
-			WorldContext, SelectedEntities, TargetHandle, bTargetBehaviorsCanInterrupt, ChaseFailCondition, Visualization))
+	if (UMassBattleBPTaskAgentsChaseAttack* ChaseTask = URTSAgentsChaseAttackTask::Create(
+		WorldContext, SelectedEntities, TargetHandle, bTargetBehaviorsCanInterrupt))
 	{
 		if (TasksPrepared) TasksPrepared({}, ChaseTask);
 		ChaseTask->Activate();

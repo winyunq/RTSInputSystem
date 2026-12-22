@@ -245,7 +245,8 @@ void URTSCamera::BeginPlay()
 		this->initializeMovementBoundsFromMapRegion();
 		this->configureInputModeForEdgeScrolling();
 		this->validateEnhancedInputAvailability();
-		RemoveCommandCardKeysFromCameraContext(this->inputMappingContext);
+		// 严禁在 C++ 构造函数中调用 MappingContext->UnmapKey() 篡改共享输入资产；
+		// 按键冲突由 EnhancedInput 的 IMC 优先级与 ConsumeInput 控制。
 		this->registerInputMappingContext();
 		this->bindActionCallbacks();
 		FViewport::ViewportResizedEvent.AddUObject(this, &URTSCamera::handleViewportResized);
@@ -357,9 +358,17 @@ void URTSCamera::TickComponent(
 
 	if (!this->isDragging)
 	{
-		this->executeEdgeScrollingEvaluation(
-			UWidgetLayoutLibrary::GetMousePositionOnViewport(this->GetWorld()),
-			cameraDeltaSeconds);
+		FVector2D edgePointerPos = UWidgetLayoutLibrary::GetMousePositionOnViewport(this->GetWorld());
+		if (FSlateApplication::IsInitialized())
+		{
+			const FGeometry vpGeo = UWidgetLayoutLibrary::GetViewportWidgetGeometry(this->GetWorld());
+			edgePointerPos = vpGeo.AbsoluteToLocal(FSlateApplication::Get().GetCursorPos());
+		}
+		this->executeEdgeScrollingEvaluation(edgePointerPos, cameraDeltaSeconds);
+	}
+	else
+	{
+		this->notifyEdgeScrollCursor(FIntPoint::ZeroValue);
 	}
 
 	FVector2D pointerPosition = FVector2D::ZeroVector;
@@ -766,6 +775,7 @@ bool URTSCamera::executeEdgeScrollingEvaluation(
 {
 	if (!this->enableEdgeScrolling)
 	{
+		this->notifyEdgeScrollCursor(FIntPoint::ZeroValue);
 		return false;
 	}
 
@@ -773,25 +783,35 @@ bool URTSCamera::executeEdgeScrollingEvaluation(
 		? this->realTimeStrategyPlayerController->GetLocalPlayer() : nullptr;
 	UGameViewportClient* ViewportClient = LocalPlayer ? LocalPlayer->ViewportClient : nullptr;
 	FViewport* Viewport = ViewportClient ? ViewportClient->Viewport : nullptr;
-	const TSharedPtr<const FSlateUser> User = LocalPlayer ? LocalPlayer->GetSlateUser() : nullptr;
-	const TSharedPtr<SViewport> ViewportWidget = ViewportClient ? ViewportClient->GetGameViewportWidget() : nullptr;
-	if (!Viewport || !Viewport->IsForegroundWindow() || ViewportClient->IgnoreInput()
-		|| !User || !User->IsWidgetInFocusPath(ViewportWidget))
+	// Do NOT gate on IsWidgetInFocusPath(ViewportWidget): clicking HUD/command buttons moves
+	// Slate focus off SViewport and previously killed edge scrolling silently.
+	if (!Viewport || !Viewport->IsForegroundWindow() || ViewportClient->IgnoreInput())
 	{
+		this->notifyEdgeScrollCursor(FIntPoint::ZeroValue);
 		return false;
 	}
 
-	// HUD focus belongs to the game viewport too. Read the current Slate pointer,
-	// not the scene viewport's mouse cache, which UI can stop updating.
-	// Pointer and extent use the same Slate-local coordinates, including DPI scaling.
+	// Allow a small edge overscan so fast flicks onto the border/taskbar never kill scrolling,
+	// while still stopping when the pointer is deliberately parked far off-window (e.g. second monitor).
 	const FVector2D viewportSize =
 		UWidgetLayoutLibrary::GetViewportWidgetGeometry(this->GetWorld())
 		.GetLocalSize();
-	if (ViewportPosition.X < 0.0 || ViewportPosition.Y < 0.0
-		|| ViewportPosition.X > viewportSize.X || ViewportPosition.Y > viewportSize.Y)
+	if (!FMath::IsFinite(ViewportPosition.X) || !FMath::IsFinite(ViewportPosition.Y)
+		|| viewportSize.X <= 1.0 || viewportSize.Y <= 1.0)
 	{
+		this->notifyEdgeScrollCursor(FIntPoint::ZeroValue);
 		return false;
 	}
+	constexpr double EdgeOverscan = 96.0;
+	if (ViewportPosition.X < -EdgeOverscan || ViewportPosition.Y < -EdgeOverscan
+		|| ViewportPosition.X > viewportSize.X + EdgeOverscan || ViewportPosition.Y > viewportSize.Y + EdgeOverscan)
+	{
+		this->notifyEdgeScrollCursor(FIntPoint::ZeroValue);
+		return false;
+	}
+	const FVector2D ClampedPos(
+		FMath::Clamp(ViewportPosition.X, 0.0, viewportSize.X),
+		FMath::Clamp(ViewportPosition.Y, 0.0, viewportSize.Y));
 	const float thresholdRatio = FMath::Clamp(this->distanceFromEdgeThreshold, 0.0f, 0.5f);
 	const float horizontalThreshold = viewportSize.X * thresholdRatio;
 	const float verticalThreshold = viewportSize.Y * thresholdRatio;
@@ -800,31 +820,52 @@ bool URTSCamera::executeEdgeScrollingEvaluation(
 		return false;
 	}
 
-	const float leftAlpha = FMath::Clamp(1.0f - ViewportPosition.X / horizontalThreshold, 0.0f, 1.0f);
+	const float leftAlpha = FMath::Clamp(1.0f - ClampedPos.X / horizontalThreshold, 0.0f, 1.0f);
 	const float rightAlpha = FMath::Clamp(
-		(ViewportPosition.X - (viewportSize.X - horizontalThreshold)) / horizontalThreshold,
+		(ClampedPos.X - (viewportSize.X - horizontalThreshold)) / horizontalThreshold,
 		0.0f,
 		1.0f);
-	const float upAlpha = FMath::Clamp(1.0f - ViewportPosition.Y / verticalThreshold, 0.0f, 1.0f);
+	const float upAlpha = FMath::Clamp(1.0f - ClampedPos.Y / verticalThreshold, 0.0f, 1.0f);
 	const float downAlpha = FMath::Clamp(
-		(ViewportPosition.Y - (viewportSize.Y - verticalThreshold)) / verticalThreshold,
+		(ClampedPos.Y - (viewportSize.Y - verticalThreshold)) / verticalThreshold,
 		0.0f,
 		1.0f);
 
+	const FIntPoint ScrollDir(
+		(rightAlpha > 0.01f) ? 1 : ((leftAlpha > 0.01f) ? -1 : 0),
+		(downAlpha > 0.01f) ? 1 : ((upAlpha > 0.01f) ? -1 : 0));
 	const FVector worldMovement =
 		this->rootComponent->GetRightVector() * (rightAlpha - leftAlpha) +
 		this->rootComponent->GetForwardVector() * (upAlpha - downAlpha);
 	const FVector2D horizontalMovement(worldMovement.X, worldMovement.Y);
 	if (horizontalMovement.SizeSquared() <= UE_SMALL_NUMBER)
 	{
+		this->notifyEdgeScrollCursor(FIntPoint::ZeroValue);
 		return false;
 	}
+	this->notifyEdgeScrollCursor(ScrollDir);
 	this->requestCameraMovement(
 		horizontalMovement.X,
 		horizontalMovement.Y,
 		horizontalMovement.Size(),
 		DeltaSeconds);
 	return true;
+}
+
+void URTSCamera::notifyEdgeScrollCursor(const FIntPoint& ScreenDir)
+{
+	if (this->lastEdgeScrollDirection == ScreenDir)
+	{
+		return;
+	}
+	this->lastEdgeScrollDirection = ScreenDir;
+	if (this->realTimeStrategyPlayerController)
+	{
+		if (URTSSelector* Selector = this->realTimeStrategyPlayerController->FindComponentByClass<URTSSelector>())
+		{
+			Selector->SetEdgeScrollDirection(ScreenDir);
+		}
+	}
 }
 
 void URTSCamera::refreshPointerWorldState(

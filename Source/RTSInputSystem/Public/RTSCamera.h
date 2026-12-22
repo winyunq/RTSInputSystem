@@ -419,6 +419,8 @@ private:
 
 	/// 静止光标下的世界命中查询独立限制为 24Hz，不阻塞逐画面帧的相机运动。
 	float pointerWorldRefreshAccumulator = 0.0f;
+	FIntPoint lastEdgeScrollDirection = FIntPoint::ZeroValue;
+	void notifyEdgeScrollCursor(const FIntPoint& ScreenDir);
 
 public:
 	/// 静态数组，存储由视野投影计算出的地平面四个接地区顶点。

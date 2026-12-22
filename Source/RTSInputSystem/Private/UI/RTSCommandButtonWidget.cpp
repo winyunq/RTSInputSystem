@@ -17,10 +17,14 @@
 #include "RTSSelectionSubsystem.h"
 #include "Engine/LocalPlayer.h"
 #include "GameFramework/PlayerController.h"
+#include "RTSInputPanelSettings.h"
 #include "RTSSelector.h"
 #include "Brushes/SlateRoundedBoxBrush.h"
 #include "Widgets/Images/SImage.h"
 #include "Widgets/SOverlay.h"
+#include "Widgets/SLeafWidget.h"
+#include "Rendering/DrawElements.h"
+#include "Styling/CoreStyle.h"
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Misc/AutomationTest.h"
 #include "Types/SlateAttributeMetaData.h"
@@ -28,6 +32,111 @@
 
 namespace
 {
+	// Exact WW2 style colors read from Content/UI/HeadUpDisplay/RTSStyle/Materials/MI_WW2_*.uasset
+	const FLinearColor GWW2NormalFace(0.018f, 0.026f, 0.022f, 1.0f);
+	const FLinearColor GWW2NormalEdge(0.250f, 0.210f, 0.135f, 1.0f);
+	const FLinearColor GWW2HoverFace(0.029f, 0.042f, 0.034f, 1.0f);
+	const FLinearColor GWW2HoverEdge(0.550f, 0.460f, 0.280f, 1.0f);
+	const FLinearColor GWW2PressedFace(0.009f, 0.014f, 0.012f, 1.0f);
+	const FLinearColor GWW2PressedEdge(0.350f, 0.290f, 0.170f, 1.0f);
+	const FLinearColor GWW2DisabledFace(0.016f, 0.019f, 0.018f, 1.0f);
+	const FLinearColor GWW2DisabledEdge(0.065f, 0.072f, 0.066f, 1.0f);
+	const FLinearColor GWW2QueueTextColor(0.96f, 0.90f, 0.72f, 1.0f);
+
+	/**
+	 * @brief 契合项目二战暗橄榄+做旧黄铜材质风格（MI_WW2_*）的指令按钮高亮边框。
+	 * @details 零贴图、零 Tick，在命令激活或热键/鼠标按下时绘制细黄铜双线边框、内缘微光与四角折线标尺。
+	 */
+	class SRTSCommandBrassFrame final : public SLeafWidget
+	{
+	public:
+		SLATE_BEGIN_ARGS(SRTSCommandBrassFrame) {}
+			SLATE_ATTRIBUTE(FLinearColor, TintColor)
+		SLATE_END_ARGS()
+
+		void Construct(const FArguments& InArgs)
+		{
+			TintColor = InArgs._TintColor;
+		}
+
+		virtual FVector2D ComputeDesiredSize(float) const override
+		{
+			return FVector2D::ZeroVector;
+		}
+
+		virtual int32 OnPaint(
+			const FPaintArgs& Args,
+			const FGeometry& AllottedGeometry,
+			const FSlateRect& MyCullingRect,
+			FSlateWindowElementList& OutDrawElements,
+			int32 LayerId,
+			const FWidgetStyle& InWidgetStyle,
+			bool bParentEnabled) const override
+		{
+			(void)Args;
+			(void)MyCullingRect;
+			(void)bParentEnabled;
+
+			const FVector2D Size = AllottedGeometry.GetLocalSize();
+			if (Size.X < 6.0f || Size.Y < 6.0f)
+			{
+				return LayerId;
+			}
+
+			const FLinearColor Tint = TintColor.Get(FLinearColor(0.84f, 0.70f, 0.38f, 1.0f)) * InWidgetStyle.GetColorAndOpacityTint();
+			const FSlateBrush* WhiteBrush = FCoreStyle::Get().GetBrush("WhiteBrush");
+			const FLinearColor InnerGlow(Tint.R, Tint.G, Tint.B, Tint.A * 0.12f);
+			const FLinearColor EdgeColor(Tint.R, Tint.G, Tint.B, Tint.A * 0.90f);
+			const FLinearColor BracketColor(
+				FMath::Min(1.0f, Tint.R * 1.15f),
+				FMath::Min(1.0f, Tint.G * 1.12f),
+				FMath::Min(1.0f, Tint.B * 1.05f),
+				Tint.A * 0.98f);
+
+			// Subtle warm inner brass sheen along the whole rim
+			FSlateDrawElement::MakeBox(
+				OutDrawElements, LayerId,
+				AllottedGeometry.ToPaintGeometry(),
+				WhiteBrush, ESlateDrawEffect::None, InnerGlow);
+
+			// Crisp 1.5px outer tactical brass border
+			const float Inset = 1.0f;
+			TArray<FVector2D> BorderLoop = {
+				FVector2D(Inset, Inset),
+				FVector2D(Size.X - Inset, Inset),
+				FVector2D(Size.X - Inset, Size.Y - Inset),
+				FVector2D(Inset, Size.Y - Inset),
+				FVector2D(Inset, Inset)
+			};
+			FSlateDrawElement::MakeLines(
+				OutDrawElements, LayerId + 1,
+				AllottedGeometry.ToPaintGeometry(),
+				BorderLoop, ESlateDrawEffect::None, EdgeColor, true, 1.5f);
+
+			// Four WW2 instrument-style corner L-brackets
+			const float Arm = FMath::Clamp(FMath::Min(Size.X, Size.Y) * 0.17f, 6.0f, 14.0f);
+			const float C = 2.0f;
+			const TArray<FVector2D> Corners[4] = {
+				{ FVector2D(C, C + Arm), FVector2D(C, C), FVector2D(C + Arm, C) },
+				{ FVector2D(Size.X - C - Arm, C), FVector2D(Size.X - C, C), FVector2D(Size.X - C, C + Arm) },
+				{ FVector2D(Size.X - C, Size.Y - C - Arm), FVector2D(Size.X - C, Size.Y - C), FVector2D(Size.X - C - Arm, Size.Y - C) },
+				{ FVector2D(C + Arm, Size.Y - C), FVector2D(C, Size.Y - C), FVector2D(C, Size.Y - C - Arm) },
+			};
+			for (const TArray<FVector2D>& Pts : Corners)
+			{
+				FSlateDrawElement::MakeLines(
+					OutDrawElements, LayerId + 2,
+					AllottedGeometry.ToPaintGeometry(),
+					Pts, ESlateDrawEffect::None, BracketColor, true, 2.2f);
+			}
+
+			return LayerId + 2;
+		}
+
+	private:
+		TAttribute<FLinearColor> TintColor;
+	};
+
 	URTSCommanderGridWidget* FindTooltipGrid(URTSCommandButtonWidget* Button)
 	{
 		UPanelWidget* Parent = Button->GetParent();
@@ -46,7 +155,13 @@ TSharedRef<SWidget> URTSCommandButtonWidget::RebuildWidget()
 
 		MainButton = WidgetTree->ConstructWidget<UButton>(
 			UButton::StaticClass(), TEXT("MainButton"));
-		MainButton->SetBackgroundColor(FLinearColor(0.035f, 0.08f, 0.12f, 0.96f));
+		MainButton->SetBackgroundColor(FLinearColor::White);
+		FButtonStyle WW2FallbackStyle = MainButton->GetStyle();
+		WW2FallbackStyle.SetNormal(FSlateRoundedBoxBrush(GWW2NormalFace, 2.0f, GWW2NormalEdge, 1.5f));
+		WW2FallbackStyle.SetHovered(FSlateRoundedBoxBrush(GWW2HoverFace, 2.0f, GWW2HoverEdge, 2.0f));
+		WW2FallbackStyle.SetPressed(FSlateRoundedBoxBrush(GWW2PressedFace, 2.0f, GWW2PressedEdge, 2.0f));
+		WW2FallbackStyle.SetDisabled(FSlateRoundedBoxBrush(GWW2DisabledFace, 2.0f, GWW2DisabledEdge, 1.5f));
+		MainButton->SetStyle(WW2FallbackStyle);
 		RootSize->AddChild(MainButton);
 
 		UOverlay* Face = WidgetTree->ConstructWidget<UOverlay>(
@@ -64,7 +179,7 @@ TSharedRef<SWidget> URTSCommandButtonWidget::RebuildWidget()
 
 		CooldownImage = WidgetTree->ConstructWidget<UImage>(
 			UImage::StaticClass(), TEXT("CooldownImage"));
-		CooldownImage->SetColorAndOpacity(FLinearColor(0.0f, 0.0f, 0.0f, 0.65f));
+		CooldownImage->SetColorAndOpacity(FLinearColor(0.025f, 0.032f, 0.028f, 0.68f));
 		CooldownImage->SetVisibility(ESlateVisibility::Collapsed);
 		Face->AddChildToOverlay(CooldownImage);
 
@@ -82,6 +197,9 @@ TSharedRef<SWidget> URTSCommandButtonWidget::RebuildWidget()
 
 		QueueCountText = WidgetTree->ConstructWidget<UTextBlock>(
 			UTextBlock::StaticClass(), TEXT("QueueCountText"));
+		QueueCountText->SetColorAndOpacity(FSlateColor(GWW2QueueTextColor));
+		QueueCountText->SetShadowColorAndOpacity(FLinearColor(0.0f, 0.0f, 0.0f, 0.92f));
+		QueueCountText->SetShadowOffset(FVector2D(1.0f, 1.0f));
 		QueueCountText->SetVisibility(ESlateVisibility::Collapsed);
 		if (UOverlaySlot* CountSlot = Face->AddChildToOverlay(QueueCountText))
 		{
@@ -93,14 +211,13 @@ TSharedRef<SWidget> URTSCommandButtonWidget::RebuildWidget()
 		WidgetTree->RootWidget = RootSize;
 	}
 
-	static const FSlateRoundedBoxBrush StateFrame(FLinearColor::Transparent, 0.0f, FLinearColor::White, 3.0f);
 	return SNew(SOverlay)
 		+ SOverlay::Slot()[Super::RebuildWidget()]
 		+ SOverlay::Slot()
 		[
-			SNew(SImage).Image(&StateFrame)
-			.ColorAndOpacity_Lambda([this]() { return bKeyboardPressed ? KeyboardPressedTint : ActiveCommandTint; })
-			.Visibility_Lambda([this]() { return bCommandActive || bKeyboardPressed
+			SNew(SRTSCommandBrassFrame)
+			.TintColor_Lambda([this]() { return (bKeyboardPressed || bPointerPressed) ? KeyboardPressedTint : ActiveCommandTint; })
+			.Visibility_Lambda([this]() { return bCommandActive || bKeyboardPressed || bPointerPressed
 				? EVisibility::HitTestInvisible : EVisibility::Collapsed; })
 		];
 }
@@ -144,10 +261,25 @@ void URTSCommandButtonWidget::NativeConstruct()
 		MainButton->OnClicked.RemoveDynamic(this, &URTSCommandButtonWidget::HandleProgressClicked);
 		if (bProgressItemMode) MainButton->OnClicked.AddUniqueDynamic(this, &URTSCommandButtonWidget::HandleProgressClicked);
 		else MainButton->OnClicked.AddUniqueDynamic(this, &URTSCommandButtonWidget::HandleClicked);
+		if (!AuthoredClickMethod.IsSet()) AuthoredClickMethod = MainButton->GetClickMethod();
+		MainButton->SetClickMethod(ButtonData && ButtonData->bRepeatWhileHeld && !bProgressItemMode
+			? EButtonClickMethod::MouseDown : AuthoredClickMethod.GetValue());
+		NextPointerRepeatTime = 0.0;
 		DefaultBackgroundColor = MainButton->GetBackgroundColor();
 		bHasDefaultBackgroundColor = true;
+		MainButton->OnPressed.RemoveDynamic(this, &URTSCommandButtonWidget::HandleButtonPressed);
+		MainButton->OnReleased.RemoveDynamic(this, &URTSCommandButtonWidget::HandleButtonReleased);
+		MainButton->OnPressed.AddUniqueDynamic(this, &URTSCommandButtonWidget::HandleButtonPressed);
+		MainButton->OnReleased.AddUniqueDynamic(this, &URTSCommandButtonWidget::HandleButtonReleased);
 		DefaultButtonStyle = MainButton->GetStyle();
 		bHasDefaultButtonStyle = true;
+		SetRenderTransformPivot(FVector2D(0.5f, 0.5f));
+		if (QueueCountText)
+		{
+			QueueCountText->SetColorAndOpacity(FSlateColor(GWW2QueueTextColor));
+			QueueCountText->SetShadowColorAndOpacity(FLinearColor(0.0f, 0.0f, 0.0f, 0.92f));
+			QueueCountText->SetShadowOffset(FVector2D(1.0f, 1.0f));
+		}
 		ApplyInteractionVisualState();
 	}
 }
@@ -270,6 +402,13 @@ void URTSCommandButtonWidget::Init(URTSCommandButton* InData, AActor* InContext,
 	SetRenderOpacity(1.0f);
     ButtonData = InData;
     ContextActor = InContext;
+	NextPointerRepeatTime = 0.0;
+	if (MainButton)
+	{
+		if (!AuthoredClickMethod.IsSet()) AuthoredClickMethod = MainButton->GetClickMethod();
+		MainButton->SetClickMethod(ButtonData && ButtonData->bRepeatWhileHeld && !bProgressItemMode
+			? EButtonClickMethod::MouseDown : AuthoredClickMethod.GetValue());
+	}
 
     if (ButtonData)
     {
@@ -299,6 +438,8 @@ void URTSCommandButtonWidget::Init(URTSCommandButton* InData, AActor* InContext,
         bIsCooldownActive = false;
 		bCommandActive = false;
 		bKeyboardPressed = false;
+		bPointerPressed = false;
+		bPointerHovered = false;
         if (CooldownImage)
         {
             CooldownImage->SetVisibility(ESlateVisibility::Hidden);
@@ -311,6 +452,11 @@ void URTSCommandButtonWidget::Init(URTSCommandButton* InData, AActor* InContext,
         if (AutoCastBorder)
         {
             AutoCastBorder->SetVisibility(ESlateVisibility::Hidden);
+            if (!AutoCastMaterial)
+            {
+                AutoCastMaterial = AutoCastBorder->GetDynamicMaterial();
+            }
+            ApplyAutoCastMaterialState(false);
         }
 		if (QueueCountText)
 		{
@@ -365,6 +511,8 @@ void URTSCommandButtonWidget::InitProgressItem(
 	// look like several simultaneous active researches.
 	bCommandActive = false;
 	bKeyboardPressed = false;
+	bPointerPressed = false;
+	bPointerHovered = false;
 	bIsCooldownActive = false;
 	SetRenderOpacity(1.0f);
 	if (CooldownImage)
@@ -383,6 +531,8 @@ void URTSCommandButtonWidget::InitProgressItem(
 	{
 		MainButton->OnClicked.RemoveDynamic(this, &URTSCommandButtonWidget::HandleClicked);
 		MainButton->OnClicked.AddUniqueDynamic(this, &URTSCommandButtonWidget::HandleProgressClicked);
+		if (AuthoredClickMethod.IsSet()) MainButton->SetClickMethod(AuthoredClickMethod.GetValue());
+		NextPointerRepeatTime = 0.0;
 	}
 	bCanCancelProgressItem = ProgressItem.CommandButton && ProgressItem.bCanCancel;
 	CommandState.bHandled = true;
@@ -392,8 +542,8 @@ void URTSCommandButtonWidget::InitProgressItem(
 		// Keep the same button's prepared description and effects when it enters the queue.
 		CommandState.Costs.Reset();
 		CommandState.DurationSeconds = ProgressItem.DurationSeconds;
-		CommandState.StatusDescription = FText::FromString(ProgressItem.State == ERTSTimedCommandState::Queued ? TEXT("已排队，等待研发")
-			: ProgressItem.State == ERTSTimedCommandState::Paused ? TEXT("研发已暂停") : TEXT("正在研发"));
+		CommandState.StatusDescription = ProgressItem.State == ERTSTimedCommandState::Queued ? FText::FromString(TEXT("排队中"))
+			: ProgressItem.State == ERTSTimedCommandState::Paused ? FText::FromString(TEXT("已暂停")) : FText::GetEmpty();
 	}
 	ProgressItemId = ProgressItem.InstanceId.IsValid()
 		? FName(*ProgressItem.InstanceId.ToString(EGuidFormats::Digits))
@@ -410,6 +560,54 @@ void URTSCommandButtonWidget::InitProgressItem(
 	SetVisibility(ESlateVisibility::Visible);
 	if (URTSTooltipWidget* Tooltip = Cast<URTSTooltipWidget>(GetToolTip()))
 		Tooltip->UpdateTooltip(ButtonData, ContextActor.Get(), this);
+}
+
+void URTSCommandButtonWidget::InitBehaviorBadge(const FRTSUnitData::FBehaviorDisplayData& Behavior, float IconSize)
+{
+	TakeWidget();
+	Init(nullptr);
+	bBehaviorBadgeMode = true;
+	BehaviorBadgeTitle = Behavior.DisplayName;
+	BehaviorBadgeTooltip = Behavior.Tooltip;
+
+	if (MainButton)
+	{
+		MainButton->SetIsEnabled(true);
+		MainButton->SetVisibility(ESlateVisibility::HitTestInvisible);
+	}
+	if (IconImage)
+	{
+		IconImage->SetBrushFromTexture(Behavior.Icon);
+		IconImage->SetDesiredSizeOverride(FVector2D(IconSize));
+		if (UOverlaySlot* IconSlot = Cast<UOverlaySlot>(IconImage->Slot))
+		{
+			IconSlot->SetPadding(FMargin(2.0f));
+		}
+	}
+	if (DisplayNameText)
+	{
+		DisplayNameText->SetVisibility(ESlateVisibility::Collapsed);
+	}
+	if (CooldownImage)
+	{
+		CooldownImage->SetVisibility(ESlateVisibility::Collapsed);
+	}
+	if (QueueCountText)
+	{
+		QueueCountText->SetVisibility(ESlateVisibility::Collapsed);
+	}
+	if (USizeBox* RootSize = WidgetTree ? Cast<USizeBox>(WidgetTree->RootWidget) : nullptr)
+	{
+		RootSize->SetWidthOverride(IconSize);
+		RootSize->SetHeightOverride(IconSize);
+	}
+	SetVisibility(ESlateVisibility::Visible);
+	if (URTSTooltipWidget* ExistingTip = Cast<URTSTooltipWidget>(GetToolTip()))
+	{
+		FRTSCommandState State;
+		State.Description = BehaviorBadgeTooltip;
+		ExistingTip->SetTooltipContent(BehaviorBadgeTitle, State, nullptr);
+	}
 }
 
 void URTSCommandButtonWidget::InitEmptyProgressSlot(int32 SlotNumber, float IconSize)
@@ -450,6 +648,26 @@ void URTSCommandButtonWidget::NativeOnMouseLeave(const FPointerEvent& InMouseEve
 
 void URTSCommandButtonWidget::HandleHovered()
 {
+	bPointerHovered = true;
+	ApplyInteractionVisualState();
+	if (bBehaviorBadgeMode)
+	{
+		URTSTooltipWidget* Tooltip = Cast<URTSTooltipWidget>(GetToolTip());
+		if (!Tooltip)
+		{
+			const URTSInputPanelSettings* PanelSettings = GetDefault<URTSInputPanelSettings>();
+			UClass* TipClass = PanelSettings ? PanelSettings->TooltipWidgetClass.Get() : nullptr;
+			Tooltip = TipClass ? CreateWidget<URTSTooltipWidget>(this, TipClass) : CreateWidget<URTSTooltipWidget>(this);
+			SetToolTip(Tooltip);
+		}
+		if (Tooltip)
+		{
+			FRTSCommandState State;
+			State.Description = BehaviorBadgeTooltip;
+			Tooltip->SetTooltipContent(BehaviorBadgeTitle, State, nullptr);
+		}
+		return;
+	}
 	if (!ButtonData) return;
 	if (URTSCommanderGridWidget* Grid = FindTooltipGrid(this))
 	{
@@ -461,8 +679,8 @@ void URTSCommandButtonWidget::HandleHovered()
 		URTSTooltipWidget* Tooltip = Cast<URTSTooltipWidget>(GetToolTip());
 		if (!Tooltip)
 		{
-			const TSubclassOf<URTSTooltipWidget> TooltipClass = LoadClass<URTSTooltipWidget>(nullptr,
-				TEXT("/Game/UI/HeadUpDisplay/ControlGird/ButtonMessage.ButtonMessage_C"));
+			const URTSInputPanelSettings* PanelSettings = GetDefault<URTSInputPanelSettings>();
+			const TSubclassOf<URTSTooltipWidget> TooltipClass = PanelSettings ? PanelSettings->TooltipWidgetClass.Get() : nullptr;
 			Tooltip = CreateWidget<URTSTooltipWidget>(this, TooltipClass);
 			SetToolTip(Tooltip);
 		}
@@ -472,8 +690,27 @@ void URTSCommandButtonWidget::HandleHovered()
 
 void URTSCommandButtonWidget::HandleUnhovered()
 {
+	bPointerHovered = false;
+	bPointerPressed = false;
+	ApplyInteractionVisualState();
 	if (URTSCommanderGridWidget* Grid = FindTooltipGrid(this))
 		Grid->NotifyButtonUnhovered(this);
+}
+
+void URTSCommandButtonWidget::HandleButtonPressed()
+{
+	if (bBehaviorBadgeMode || bIsDisabledVisual)
+	{
+		return;
+	}
+	bPointerPressed = true;
+	ApplyInteractionVisualState();
+}
+
+void URTSCommandButtonWidget::HandleButtonReleased()
+{
+	bPointerPressed = false;
+	ApplyInteractionVisualState();
 }
 
 FRTSCommandState URTSCommandButtonWidget::ResolveCommandState() const
@@ -548,12 +785,14 @@ void URTSCommandButtonWidget::RefreshCommandState()
 		{
 			const bool bEnabled = IRTSCommandInterface::Execute_IsAutoCastEnabled(ContextActor.Get(), ButtonData->CommandTag);
 			AutoCastBorder->SetVisibility(bEnabled ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Hidden);
+			ApplyAutoCastMaterialState(bEnabled);
 		}
 	}
 	else if (ButtonData->bAllowAutoCast && AutoCastBorder)
 	{
 		const bool bEnabled = ButtonData->IsAutoCastEnabledForContext(this, GetOwningPlayer());
 		AutoCastBorder->SetVisibility(bEnabled ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Hidden);
+		ApplyAutoCastMaterialState(bEnabled);
 	}
 	if (QueueCountText)
 	{
@@ -589,6 +828,11 @@ FReply URTSCommandButtonWidget::NativeOnMouseButtonDown(const FGeometry& InGeome
 
 void URTSCommandButtonWidget::SetIsDisabled(bool bDisabled)
 {
+	bIsDisabledVisual = bDisabled;
+	if (bDisabled)
+	{
+		bPointerPressed = false;
+	}
 	if (MainButton)
 	{
 		MainButton->SetIsEnabled(!bDisabled);
@@ -597,6 +841,7 @@ void URTSCommandButtonWidget::SetIsDisabled(bool bDisabled)
 	{
 		IconImage->SetIsEnabled(!bDisabled);
 	}
+	ApplyInteractionVisualState();
 }
 
 void URTSCommandButtonWidget::SetCommandActive(bool bActive)
@@ -639,8 +884,9 @@ void URTSCommandButtonWidget::ApplyInteractionVisualState()
 		bHasDefaultButtonStyle = true;
 	}
 
+	const bool bAnyPressed = bKeyboardPressed || bPointerPressed;
 	FButtonStyle VisualStyle = DefaultButtonStyle;
-	if (bKeyboardPressed)
+	if (bAnyPressed)
 	{
 		VisualStyle.SetNormal(DefaultButtonStyle.Pressed);
 		VisualStyle.SetHovered(DefaultButtonStyle.Pressed);
@@ -651,14 +897,51 @@ void URTSCommandButtonWidget::ApplyInteractionVisualState()
 	}
 	MainButton->SetStyle(VisualStyle);
 
-	const FLinearColor Tint = bKeyboardPressed
-		? KeyboardPressedTint
+	// Keep the icon crisp without washing it orange; let the brass frame & subtle scale carry the feedback.
+	const FLinearColor BgTint = bAnyPressed
+		? FLinearColor(0.88f, 0.84f, 0.74f, 1.0f)
 		: FLinearColor::White;
-	MainButton->SetBackgroundColor(DefaultBackgroundColor * Tint);
+	MainButton->SetBackgroundColor(DefaultBackgroundColor * BgTint);
+
+	if (IconImage)
+	{
+		const FLinearColor IconColor = bIsDisabledVisual
+			? DisabledIconTint
+			: (bPointerHovered && !bBehaviorBadgeMode ? HoverIconTint : FLinearColor::White);
+		IconImage->SetColorAndOpacity(IconColor);
+	}
+
+	SetRenderTransformPivot(FVector2D(0.5f, 0.5f));
+	const float TargetScale = (bAnyPressed && !bBehaviorBadgeMode && !bIsDisabledVisual) ? 0.94f : 1.0f;
+	SetRenderScale(FVector2D(TargetScale, TargetScale));
+}
+
+void URTSCommandButtonWidget::ApplyAutoCastMaterialState(const bool bEnabled)
+{
+	if (!AutoCastBorder)
+	{
+		return;
+	}
+	if (!AutoCastMaterial && bEnabled)
+	{
+		AutoCastMaterial = AutoCastBorder->GetDynamicMaterial();
+	}
+	if (AutoCastMaterial)
+	{
+		// Harmonize M_RTS_AutoCast with the WW2 burnished brass material family.
+		AutoCastMaterial->SetVectorParameterValue(FName(TEXT("GlowColor")), AutoCastBrassColor);
+		AutoCastMaterial->SetVectorParameterValue(FName(TEXT("color")), AutoCastBrassColor);
+		AutoCastMaterial->SetScalarParameterValue(FName(TEXT("Intensity")), bEnabled ? 1.15f : 0.0f);
+		AutoCastMaterial->SetScalarParameterValue(FName(TEXT("FlowSpeed")), 0.65f);
+	}
 }
 
 void URTSCommandButtonWidget::HandleClicked()
 {
+	if (bBehaviorBadgeMode)
+	{
+		return;
+	}
 	if (ButtonData)
 	
 				OnCommandClicked.Broadcast(this);

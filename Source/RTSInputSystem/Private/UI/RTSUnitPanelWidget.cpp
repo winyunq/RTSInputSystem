@@ -13,7 +13,7 @@
 #include "Components/TextBlock.h"
 #include "Components/ProgressBar.h"
 #include "Components/Border.h"
-#include "Components/BorderSlot.h"
+#include "UObject/UnrealType.h"
 #include "Components/HorizontalBox.h"
 #include "Components/HorizontalBoxSlot.h"
 #include "Components/OverlaySlot.h"
@@ -22,6 +22,8 @@
 #include "Components/SizeBox.h"
 #include "Components/SizeBoxSlot.h"
 #include "Components/Spacer.h"
+#include "Components/Slider.h"
+#include "UI/RTSResearchSlotWidget.h"
 #include "Components/UniformGridPanel.h"
 #include "Components/UniformGridSlot.h"
 #include "Components/VerticalBox.h"
@@ -45,17 +47,7 @@ namespace
 
 }
 
-void URTSUnitPanelWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTime)
-{
-	Super::NativeTick(MyGeometry, InDeltaTime);
-	UProgressBar* Bars[] = {ActiveProgress0, ActiveProgress1};
-	for (int32 Index = 0; Index < UE_ARRAY_COUNT(ActiveProgressItems); ++Index)
-	{
-		const FRTSTimedCommandInstance& Item = ActiveProgressItems[Index];
-		if (Item.State != ERTSTimedCommandState::Active || !Bars[Index]) continue;
-		Bars[Index]->SetPercent(static_cast<float>(Item.GetProgress01()));
-	}
-}
+
 
 void URTSUnitPanelWidget::NativePreConstruct()
 {
@@ -77,9 +69,8 @@ void URTSUnitPanelWidget::ApplySelectionPanelLayoutSettings()
 		PanelContentPadding = Settings->SelectionPanelContentPadding;
 	}
 
-	// Reuse the command card's complete button footprint, including its border.
-	const UClass* GridClass = LoadClass<URTSCommanderGridWidget>(nullptr,
-		TEXT("/Game/UI/HeadUpDisplay/ControlGird/ControlGrid.ControlGrid_C"));
+	const URTSInputPanelSettings* PanelSettings = GetDefault<URTSInputPanelSettings>();
+	const UClass* GridClass = PanelSettings ? PanelSettings->ControlGridWidgetClass.Get() : nullptr;
 	const URTSCommanderGridWidget* GridDefaults = GridClass
 		? GridClass->GetDefaultObject<URTSCommanderGridWidget>()
 		: GetDefault<URTSCommanderGridWidget>();
@@ -100,7 +91,6 @@ void URTSUnitPanelWidget::ApplySelectionPanelLayoutSettings()
 	}
 	if (UnitPanelHeaderBounds)
 	{
-		UnitPanelHeaderBounds->SetWidthOverride(MaxColumns * CellSize.X);
 		UnitPanelHeaderBounds->SetHeightOverride(PanelHeaderHeight);
 	}
 
@@ -111,46 +101,66 @@ void URTSUnitPanelWidget::ApplySelectionPanelLayoutSettings()
 void URTSUnitPanelWidget::ApplyFixedPanelSlotLayout()
 {
 	const FVector2D Cell = GetSelectionCellSize();
-	const float Width = MaxColumns * Cell.X;
-	const float MiddleHeight = 2.0f * Cell.Y;
-	const float CaptionHeight = (MaxRows * Cell.Y - MiddleHeight) * 0.5f;
-	auto Box = [this](const TCHAR* Name, float X, float Y)
+	constexpr float EquipmentIconSize = 96.0f;
+	const FMargin EquipmentIconPadding(EquipmentIconSize * 0.25f, 0.0f);
+	const float CaptionWeight = 0.5f * FMath::Max(0, MaxRows - 2);
+
+	const auto SetVerticalWeight = [this](const TCHAR* Name, float Weight, EVerticalAlignment Alignment)
 	{
-		if (USizeBox* Size = Cast<USizeBox>(FindDescendantWidgetByName(this, Name)))
+		if (UWidget* Widget = FindDescendantWidgetByName(this, Name))
 		{
-			Size->SetWidthOverride(X); Size->SetHeightOverride(Y);
-			Size->SetClipping(EWidgetClipping::ClipToBounds);
-			if (UVerticalBoxSlot* LayoutSlot = Cast<UVerticalBoxSlot>(Size->Slot))
-			{ LayoutSlot->SetSize(FSlateChildSize(ESlateSizeRule::Automatic)); LayoutSlot->SetPadding(FMargin(0)); }
-			if (UHorizontalBoxSlot* LayoutSlot = Cast<UHorizontalBoxSlot>(Size->Slot))
-			{ LayoutSlot->SetSize(FSlateChildSize(ESlateSizeRule::Automatic)); LayoutSlot->SetPadding(FMargin(0)); }
+			if (UVerticalBoxSlot* LayoutSlot = Cast<UVerticalBoxSlot>(Widget->Slot))
+			{
+				FSlateChildSize Size(ESlateSizeRule::Fill);
+				Size.Value = Weight;
+				LayoutSlot->SetSize(Size);
+				LayoutSlot->SetPadding(FMargin(0));
+				LayoutSlot->SetHorizontalAlignment(HAlign_Fill);
+				LayoutSlot->SetVerticalAlignment(Alignment);
+			}
 		}
 	};
-	Box(TEXT("UnitTitleBounds"), Width, CaptionHeight);
-	Box(TEXT("UnitClassificationBounds"), Width, CaptionHeight);
-	Box(TEXT("UnitMiddleBounds"), Width, MiddleHeight);
-	Box(TEXT("UnitIdentityBounds"), 2 * Cell.X, MiddleHeight);
-	Box(TEXT("UnitEquipmentBounds"), Width - 2 * Cell.X, MiddleHeight);
-	Box(TEXT("WeaponCardBounds"), (Width - 2 * Cell.X) * 0.5f, MiddleHeight);
-	Box(TEXT("ArmorCardBounds"), (Width - 2 * Cell.X) * 0.5f, MiddleHeight);
-	Box(TEXT("ActiveProductionBounds0"), 3 * Cell.X, Cell.Y);
-	Box(TEXT("ActiveProductionBounds1"), 3 * Cell.X, Cell.Y);
-	Box(TEXT("ActiveIconHost0"), SelectionButtonSize.X, SelectionButtonSize.Y);
-	Box(TEXT("ActiveIconHost1"), SelectionButtonSize.X, SelectionButtonSize.Y);
-	// Portrait and vitals share one vertical column inside the fixed two-cell identity area.
-	const float PortraitWidth = FMath::Min(2.0f * IconSlotSize, 2 * Cell.X - SelectionSlotPadding.GetTotalSpaceAlong<Orient_Horizontal>());
-	if (UWidget* Identity = FindDescendantWidgetByName(this, TEXT("UnitIdentityContent")))
-		if (USizeBoxSlot* IdentitySlot = Cast<USizeBoxSlot>(Identity->Slot))
-		{ IdentitySlot->SetPadding(FMargin(0)); IdentitySlot->SetHorizontalAlignment(HAlign_Center); IdentitySlot->SetVerticalAlignment(VAlign_Fill); }
-	if (USizeBox* Portrait = Cast<USizeBox>(FindDescendantWidgetByName(this, TEXT("UnitIconContainer"))))
+	SetVerticalWeight(TEXT("UnitNameText"), CaptionWeight, VAlign_Center);
+	SetVerticalWeight(TEXT("UnitPanelBody"), 2.0f, VAlign_Fill);
+	SetVerticalWeight(TEXT("UnitClassificationText"), CaptionWeight, VAlign_Center);
+	SetVerticalWeight(TEXT("UnitPortraitScale"), 1.0f, VAlign_Fill);
+
+	const TPair<const TCHAR*, float> Columns[] = {
+		{TEXT("UnitIdentityRow"), 2.0f},
+		{TEXT("UnitEquipmentRoutes"), static_cast<float>(FMath::Max(0, MaxColumns - 2))}
+	};
+	for (const auto& Column : Columns)
 	{
-		Portrait->SetWidthOverride(PortraitWidth);
-		Portrait->ClearHeightOverride();
-		if (UVerticalBoxSlot* PortraitSlot = Cast<UVerticalBoxSlot>(Portrait->Slot))
-		{ PortraitSlot->SetSize(FSlateChildSize(ESlateSizeRule::Fill)); PortraitSlot->SetPadding(FMargin(0)); }
+		if (UWidget* Widget = FindDescendantWidgetByName(this, Column.Key))
+		{
+			if (UHorizontalBoxSlot* LayoutSlot = Cast<UHorizontalBoxSlot>(Widget->Slot))
+			{
+				FSlateChildSize Size(ESlateSizeRule::Fill);
+				Size.Value = Column.Value;
+				LayoutSlot->SetSize(Size);
+				LayoutSlot->SetPadding(FMargin(0));
+				LayoutSlot->SetHorizontalAlignment(HAlign_Fill);
+				LayoutSlot->SetVerticalAlignment(VAlign_Fill);
+			}
+		}
 	}
+
+	if (UUniformGridPanel* ActiveRow = Cast<UUniformGridPanel>(FindDescendantWidgetByName(this, TEXT("ActiveProductionRow"))))
+	{
+		ActiveRow->SetMinDesiredSlotWidth(3.0f * Cell.X);
+		ActiveRow->SetMinDesiredSlotHeight(Cell.Y);
+		if (UVerticalBoxSlot* LayoutSlot = Cast<UVerticalBoxSlot>(ActiveRow->Slot))
+		{
+			LayoutSlot->SetSize(FSlateChildSize(ESlateSizeRule::Automatic));
+			LayoutSlot->SetHorizontalAlignment(HAlign_Center);
+		}
+	}
+
+	const float PortraitWidth = FMath::Min(2.0f * IconSlotSize, 2 * Cell.X - SelectionSlotPadding.GetTotalSpaceAlong<Orient_Horizontal>());
 	if (UScaleBox* PortraitScale = Cast<UScaleBox>(FindDescendantWidgetByName(this, TEXT("UnitPortraitScale"))))
+	{
 		PortraitScale->SetStretch(EStretch::ScaleToFit);
+	}
 	if (UPanelWidget* Vitals = Cast<UPanelWidget>(FindDescendantWidgetByName(this, TEXT("InfoVerticalBox"))))
 	{
 		if (UVerticalBoxSlot* VitalsSlot = Cast<UVerticalBoxSlot>(Vitals->Slot))
@@ -175,14 +185,19 @@ void URTSUnitPanelWidget::ApplyFixedPanelSlotLayout()
 			}
 		}
 	}
-	for (const TCHAR* Name : {TEXT("ActiveProductionSlot0"), TEXT("ActiveProductionSlot1"), TEXT("WeaponCard"), TEXT("ArmorCard")})
-		if (UWidget* Content = FindDescendantWidgetByName(this, Name))
-			if (USizeBoxSlot* ContentSlot = Cast<USizeBoxSlot>(Content->Slot))
+	for (const TCHAR* Name : {TEXT("WeaponCard"), TEXT("ArmorCard")})
+	{
+		if (UWidget* Card = FindDescendantWidgetByName(this, Name))
+		{
+			if (UHorizontalBoxSlot* LayoutSlot = Cast<UHorizontalBoxSlot>(Card->Slot))
 			{
-				ContentSlot->SetPadding(FMargin(0));
-				ContentSlot->SetHorizontalAlignment(HAlign_Fill);
-				ContentSlot->SetVerticalAlignment(VAlign_Fill);
+				LayoutSlot->SetSize(FSlateChildSize(ESlateSizeRule::Automatic));
+				LayoutSlot->SetPadding(EquipmentIconPadding);
+				LayoutSlot->SetHorizontalAlignment(HAlign_Fill);
+				LayoutSlot->SetVerticalAlignment(VAlign_Fill);
 			}
+		}
+	}
 	for (const TCHAR* Name : {TEXT("WeaponStats"), TEXT("ArmorStats")})
 		if (UWidget* Content = FindDescendantWidgetByName(this, Name))
 			if (UVerticalBoxSlot* ContentSlot = Cast<UVerticalBoxSlot>(Content->Slot))
@@ -191,29 +206,21 @@ void URTSUnitPanelWidget::ApplyFixedPanelSlotLayout()
 		if (UWidget* Content = FindDescendantWidgetByName(this, Name))
 			if (UOverlaySlot* LayoutSlot = Cast<UOverlaySlot>(Content->Slot))
 			{ LayoutSlot->SetHorizontalAlignment(HAlign_Center); LayoutSlot->SetVerticalAlignment(VAlign_Center); }
-	for (int32 Index = 0; Index < 2; ++Index)
+	if (UTextBlock* Text = Cast<UTextBlock>(FindDescendantWidgetByName(this, TEXT("UnitNameText"))))
+		Text->SetJustification(ETextJustify::Center);
+	for (const TCHAR* Name : {TEXT("WeaponImage"), TEXT("ArmorImage")})
 	{
-		if (UWidget* Host = FindDescendantWidgetByName(this, *FString::Printf(TEXT("ActiveIconHost%d"), Index)))
-			if (UHorizontalBoxSlot* LayoutSlot = Cast<UHorizontalBoxSlot>(Host->Slot))
-			{ LayoutSlot->SetPadding(SelectionSlotPadding); LayoutSlot->SetVerticalAlignment(VAlign_Center); }
-		if (UWidget* Info = FindDescendantWidgetByName(this, *FString::Printf(TEXT("ActiveInfo%d"), Index)))
-			if (UHorizontalBoxSlot* LayoutSlot = Cast<UHorizontalBoxSlot>(Info->Slot))
-			{ LayoutSlot->SetSize(FSlateChildSize(ESlateSizeRule::Fill)); LayoutSlot->SetPadding(SelectionSlotPadding); }
-		if (UTextBlock* Status = Cast<UTextBlock>(FindDescendantWidgetByName(this, *FString::Printf(TEXT("ActiveStatus%d"), Index))))
-		{ Status->SetAutoWrapText(true); Status->SetWrapTextAt(2 * Cell.X - SelectionSlotPadding.Left - SelectionSlotPadding.Right); }
-	}
-	for (const TCHAR* Name : {TEXT("UnitNameText"), TEXT("UnitClassificationText")})
-		if (UTextBlock* Text = Cast<UTextBlock>(FindDescendantWidgetByName(this, Name)))
-			Text->SetJustification(ETextJustify::Center);
-	const TPair<const TCHAR*, const TCHAR*> Images[] = {
-		{TEXT("WeaponImage"), TEXT("/Game/UI/HeadUpDisplay/WW2Unified/Commands/T_WW2_Commands_Attack.T_WW2_Commands_Attack")},
-		{TEXT("ArmorImage"), TEXT("/Game/UI/HeadUpDisplay/WW2Unified/Markers/T_WW2_Markers_Armor.T_WW2_Markers_Armor")}};
-	for (const auto& Entry : Images)
-		if (UImage* Image = Cast<UImage>(FindDescendantWidgetByName(this, Entry.Key)))
+		if (UImage* Image = Cast<UImage>(FindDescendantWidgetByName(this, Name)))
 		{
-			Image->SetBrushFromTexture(LoadObject<UTexture2D>(nullptr, Entry.Value));
-			Image->SetDesiredSizeOverride(FVector2D(96));
+			Image->SetDesiredSizeOverride(FVector2D(EquipmentIconSize));
+			if (UVerticalBoxSlot* IconSlot = Cast<UVerticalBoxSlot>(Image->Slot))
+			{
+				IconSlot->SetSize(FSlateChildSize(ESlateSizeRule::Fill));
+				IconSlot->SetHorizontalAlignment(HAlign_Center);
+				IconSlot->SetVerticalAlignment(VAlign_Center);
+			}
 		}
+	}
 }
 
 TSharedRef<SWidget> URTSUnitPanelWidget::RebuildWidget()
@@ -253,8 +260,6 @@ TSharedRef<SWidget> URTSUnitPanelWidget::RebuildWidget()
 		{ return CastChecked<UVerticalBox>(Add(UVerticalBox::StaticClass(), Name, Parent)); };
 		auto Row = [&Add](const FName Name, UPanelWidget* Parent)
 		{ return CastChecked<UHorizontalBox>(Add(UHorizontalBox::StaticClass(), Name, Parent)); };
-		auto Box = [&Add](const FName Name, UPanelWidget* Parent)
-		{ return CastChecked<USizeBox>(Add(USizeBox::StaticClass(), Name, Parent)); };
 		auto Text = [&Add](const FName Name, const TCHAR* Value, UPanelWidget* Parent)
 		{
 			UTextBlock* Widget = CastChecked<UTextBlock>(Add(UTextBlock::StaticClass(), Name, Parent));
@@ -271,41 +276,37 @@ TSharedRef<SWidget> URTSUnitPanelWidget::RebuildWidget()
 		};
 		UVerticalBox* Single = Column(TEXT("SingleUnitPanel"), Routes);
 		SingleUnitPanel = Single;
-		Text(TEXT("UnitNameText"), TEXT(""), Box(TEXT("UnitTitleBounds"), Single));
-		UHorizontalBox* Middle = Row(TEXT("UnitPanelBody"), Box(TEXT("UnitMiddleBounds"), Single));
-		UVerticalBox* Identity = Column(TEXT("UnitIdentityContent"), Box(TEXT("UnitIdentityBounds"), Middle));
-		USizeBox* Portrait = Box(TEXT("UnitIconContainer"), Identity);
-		UPanelWidget* PortraitScale = CastChecked<UScaleBox>(Add(UScaleBox::StaticClass(), TEXT("UnitPortraitScale"), Portrait));
-		Add(UImage::StaticClass(), TEXT("UnitIconImage"), PortraitScale);
+		Text(TEXT("UnitNameText"), TEXT(""), Single);
+		UHorizontalBox* Middle = Row(TEXT("UnitPanelBody"), Single);
+		UHorizontalBox* IdentityRow = Row(TEXT("UnitIdentityRow"), Middle);
+		UVerticalBox* Identity = Column(TEXT("UnitIdentityContent"), IdentityRow);
+		UScaleBox* Portrait = CastChecked<UScaleBox>(Add(UScaleBox::StaticClass(), TEXT("UnitPortraitScale"), Identity));
+		Add(UImage::StaticClass(), TEXT("UnitIconImage"), Portrait);
 		UVerticalBox* Stats = Column(TEXT("InfoVerticalBox"), Identity);
 		Bar(TEXT("HealthBar"), Stats); Text(TEXT("HealthValueText"), TEXT(""), Stats);
 		Bar(TEXT("EnergyBar"), Stats); Bar(TEXT("ShieldBar"), Stats);
 		Text(TEXT("ActivityText"), TEXT(""), Stats); Bar(TEXT("ActivityBar"), Stats);
-		UOverlay* Equipment = CastChecked<UOverlay>(Add(UOverlay::StaticClass(), TEXT("UnitEquipmentRoutes"), Box(TEXT("UnitEquipmentBounds"), Middle)));
+		UOverlay* Equipment = CastChecked<UOverlay>(Add(UOverlay::StaticClass(), TEXT("UnitEquipmentRoutes"), Middle));
 		UHorizontalBox* Combat = Row(TEXT("WeaponArmorPanel"), Equipment);
 		WeaponArmorPanel = Combat;
         for (const FString& Prefix : {FString(TEXT("Weapon")), FString(TEXT("Armor"))})
 		{
-			UVerticalBox* Card = Column(*(Prefix + TEXT("Card")), Box(*(Prefix + TEXT("CardBounds")), Combat));
-			Text(*(Prefix + TEXT("Title")), Prefix == TEXT("Weapon") ? TEXT("武器") : TEXT("护甲"), Card);
+			UVerticalBox* Card = Column(*(Prefix + TEXT("Card")), Combat);
 			Add(UImage::StaticClass(), *(Prefix + TEXT("Image")), Card);
-			Text(*(Prefix + TEXT("Stats")), TEXT(""), Card);
 		}
 		UVerticalBox* Research = Column(TEXT("UnitRosterPane"), Equipment);
 		UnitRosterPane = Research;
-		UHorizontalBox* ActiveRow = Row(TEXT("ActiveProductionRow"), Research);
+		UUniformGridPanel* ActiveRow = CastChecked<UUniformGridPanel>(Add(
+			UUniformGridPanel::StaticClass(), TEXT("ActiveProductionRow"), Research));
 		for (int32 Index = 0; Index < 2; ++Index)
 		{
-			UHorizontalBox* Active = Row(*FString::Printf(TEXT("ActiveProductionSlot%d"), Index),
-				Box(*FString::Printf(TEXT("ActiveProductionBounds%d"), Index), ActiveRow));
-			Box(*FString::Printf(TEXT("ActiveIconHost%d"), Index), Active);
-			UVerticalBox* Info = Column(*FString::Printf(TEXT("ActiveInfo%d"), Index), Active);
-			Text(*FString::Printf(TEXT("ActiveStatus%d"), Index), TEXT("正在研发"), Info);
-			UProgressBar* Progress = Bar(*FString::Printf(TEXT("ActiveProgress%d"), Index), Info);
-			(Index == 0 ? ActiveProgress0 : ActiveProgress1) = Progress;
+			const FName Name(*FString::Printf(TEXT("ResearchSlot%d"), Index));
+			URTSResearchSlotWidget* ResearchSlot = WidgetTree->ConstructWidget<URTSResearchSlotWidget>(
+				URTSResearchSlotWidget::StaticClass(), Name);
+			ActiveRow->AddChildToUniformGrid(ResearchSlot, 0, Index);
 		}
 		ActivityQueueContainer = CastChecked<UGridPanel>(Add(UGridPanel::StaticClass(), TEXT("ActivityQueueContainer"), Research));
-		Text(TEXT("UnitClassificationText"), TEXT(""), Box(TEXT("UnitClassificationBounds"), Single));
+		Text(TEXT("UnitClassificationText"), TEXT(""), Single);
 		IconContainer = CastChecked<UUniformGridPanel>(Add(UUniformGridPanel::StaticClass(), TEXT("IconContainer"), Routes));
 		SummaryIconContainer = CastChecked<UUniformGridPanel>(Add(UUniformGridPanel::StaticClass(), TEXT("SummaryIconContainer"), Routes));
 
@@ -313,6 +314,42 @@ TSharedRef<SWidget> URTSUnitPanelWidget::RebuildWidget()
 		IconWidgetClass = URTSUnitIconWidget::StaticClass();
 		CommandButtonWidgetClass = URTSCommandButtonWidget::StaticClass();
 		WidgetTree->RootWidget = UnitPanelFrame;
+	}
+
+	if (URTSCommandButtonWidget* Portrait = Cast<URTSCommandButtonWidget>(
+		FindDescendantWidgetByName(this, TEXT("UnitPortraitButton"))))
+	{
+		Portrait->SetVisibility(ESlateVisibility::HitTestInvisible);
+		if (UButton* Button = Cast<UButton>(Portrait->GetWidgetFromName(TEXT("MainButton"))))
+		{
+			if (const FBoolProperty* Focusable = FindFProperty<FBoolProperty>(UButton::StaticClass(), TEXT("IsFocusable")))
+			{
+				Focusable->SetPropertyValue_InContainer(Button, false);
+			}
+			FSlateBrush EmptyFace;
+			EmptyFace.DrawAs = ESlateBrushDrawType::NoDrawType;
+			FButtonStyle Style = Button->GetStyle();
+			Style.SetNormal(EmptyFace).SetHovered(EmptyFace).SetPressed(EmptyFace).SetDisabled(EmptyFace);
+			Style.SetNormalPadding(FMargin(0)).SetPressedPadding(FMargin(0));
+			Button->SetStyle(Style);
+		}
+		for (const TCHAR* Name : {TEXT("CommandButtonFrame"), TEXT("AutoCastBorder"), TEXT("CooldownImage"),
+			TEXT("QueueCountText"), TEXT("DisplayNameText")})
+		{
+			if (UWidget* Detail = Portrait->GetWidgetFromName(Name))
+			{
+				Detail->SetVisibility(ESlateVisibility::Collapsed);
+			}
+		}
+		if (UWidget* Icon = Portrait->GetWidgetFromName(TEXT("IconImage")))
+		{
+			if (UOverlaySlot* IconSlot = Cast<UOverlaySlot>(Icon->Slot))
+			{
+				IconSlot->SetPadding(FMargin(0));
+				IconSlot->SetHorizontalAlignment(HAlign_Fill);
+				IconSlot->SetVerticalAlignment(VAlign_Fill);
+			}
+		}
 	}
 
 	const TSharedRef<SWidget> BuiltWidget = Super::RebuildWidget();
@@ -469,14 +506,33 @@ void URTSUnitPanelWidget::NativeConstruct()
 	}
 	if (!IconWidgetClass) IconWidgetClass = UnitIconClass;
 	if (!IconWidgetClass)
-		IconWidgetClass = LoadClass<URTSUnitIconWidget>(nullptr,
-			TEXT("/Game/UI/HeadUpDisplay/UnitDetails/Unit.Unit_C"));
+	{
+		const URTSInputPanelSettings* Settings = GetDefault<URTSInputPanelSettings>();
+		IconWidgetClass = Settings ? Settings->UnitIconWidgetClass.Get() : nullptr;
+	}
 
 	ItemsPerPage = MaxRows * MaxColumns;
 	HideGridSlots();
 	CountSlots.Reset();
 	BuildSelectionGrid(IconContainer, IconSlots, false);
 	BuildSelectionGrid(SummaryIconContainer, SummaryIconSlots, true);
+
+	if (!SelectionScroll)
+	{
+		if (UOverlay* Routes = Cast<UOverlay>(GetWidgetFromName(TEXT("UnitPanelRoutes"))))
+		{
+			USizeBox* Bounds = WidgetTree->ConstructWidget<USizeBox>();
+			Bounds->SetHeightOverride(12.0f);
+			UOverlaySlot* ScrollSlot = Routes->AddChildToOverlay(Bounds);
+			ScrollSlot->SetHorizontalAlignment(HAlign_Fill);
+			ScrollSlot->SetVerticalAlignment(VAlign_Bottom);
+			ScrollSlot->SetPadding(FMargin(SelectionSlotPadding.Left, 0.0f, SelectionSlotPadding.Right, 0.0f));
+			SelectionScroll = WidgetTree->ConstructWidget<USlider>(USlider::StaticClass(), TEXT("SelectionScroll"));
+			SelectionScroll->SetStepSize(1.0f);
+			SelectionScroll->OnValueChanged.AddUniqueDynamic(this, &URTSUnitPanelWidget::OnSelectionScrolled);
+			Bounds->SetContent(SelectionScroll);
+		}
+	}
 
 	// The panel shell itself must not remain as an empty white rectangle.
 	ShowEmptyContent();
@@ -508,6 +564,7 @@ void URTSUnitPanelWidget::NativeConstruct()
 void URTSUnitPanelWidget::NativeDestruct()
 {
 	HideGridSlots();
+	SetContentRoute(ERTSSelectionMode::Empty);
 
 	if (APlayerController* PC = GetOwningPlayer())
 	{
@@ -534,7 +591,8 @@ void URTSUnitPanelWidget::NativeDestruct()
 
 void URTSUnitPanelWidget::OnSelectionUpdated(const FRTSSelectionView& View)
 {
-	 RefreshGrid(View);
+	FirstVisibleSelectionIndex = 0;
+	RefreshGrid(View);
 }
 
 void URTSUnitPanelWidget::OnCommandProgressChanged(UObject* ProgressProvider, FName SourceId, FGuid ResolvedId, bool bCancelled)
@@ -617,6 +675,99 @@ void URTSUnitPanelWidget::SetContentRoute(ERTSSelectionMode Mode)
 	SetRoute(SingleUnitPanel, ERTSSelectionMode::Single);
 	SetRoute(IconContainer, ERTSSelectionMode::List);
 	SetRoute(SummaryIconContainer, ERTSSelectionMode::Summary);
+	if (SelectionScroll && (Mode == ERTSSelectionMode::Empty || Mode == ERTSSelectionMode::Single))
+	{
+		SelectionScroll->GetParent()->SetVisibility(ESlateVisibility::Collapsed);
+	}
+	const FEntityHandle Entity = Mode == ERTSSelectionMode::Single && DisplayedSingleUnitData.bIsMassEntity
+		? DisplayedSingleUnitData.EntityHandle
+		: FEntityHandle();
+	if (BehaviorDisplayEntity == Entity)
+	{
+		return;
+	}
+
+	BehaviorDisplayEntity = Entity;
+	for (FSimpleDelegate& Unbind : BehaviorDisplayUnbinds)
+	{
+		Unbind.ExecuteIfBound();
+	}
+	BehaviorDisplayUnbinds.Reset();
+	for (const TPair<FName, UWidget*>& Entry : BehaviorDisplayIcons)
+	{
+		Entry.Value->RemoveFromParent();
+	}
+	BehaviorDisplayIcons.Reset();
+
+	UVerticalBox* Icons = Cast<UVerticalBox>(GetWidgetFromName(TEXT("UnitStatusIcons")));
+	if (!Icons)
+	{
+		return;
+	}
+
+	Icons->SetVisibility(ESlateVisibility::SelfHitTestInvisible);
+	const float IconSize = FMath::Max(48.0f, FMath::Min(SelectionButtonSize.X, SelectionButtonSize.Y) * 0.25f);
+	if (USpacer* Placeholder = Cast<USpacer>(GetWidgetFromName(TEXT("UnitStatusSpacer"))))
+	{
+		Placeholder->SetSize(FVector2D(IconSize, 0.0f));
+	}
+	// 统一使用 Entity.IsSet() 判定 Mass 实体句柄有效性，避免各处混用 Index <= 0。
+	if (!Entity.IsSet() || !GetWorld())
+	{
+		return;
+	}
+
+	const URTSInputPanelSettings* PanelSettings = GetDefault<URTSInputPanelSettings>();
+	const int32 VisibleSlotCount = PanelSettings ? PanelSettings->MaxBehaviorBadgeSlots : 6;
+	const float BadgeSize = PanelSettings ? PanelSettings->BehaviorBadgeSize : IconSize;
+	const auto Update = FRTSUnitData::FBehaviorDisplayUpdate::CreateWeakLambda(this,
+		[this, Icons, Entity, BadgeSize, VisibleSlotCount](const FRTSUnitData::FBehaviorDisplayData& Behavior, bool bVisible)
+		{
+			if (BehaviorDisplayEntity != Entity || Behavior.Id.IsNone())
+			{
+				return;
+			}
+
+			if (bVisible && Behavior.Icon)
+			{
+				if (UWidget** ExistingBadge = BehaviorDisplayIcons.Find(Behavior.Id))
+				{
+					if (URTSCommandButtonWidget* BadgeButton = Cast<URTSCommandButtonWidget>(*ExistingBadge))
+					{
+						BadgeButton->InitBehaviorBadge(Behavior, BadgeSize);
+					}
+					return;
+				}
+
+				TSubclassOf<URTSCommandButtonWidget> BadgeClass = CommandButtonWidgetClass
+					? CommandButtonWidgetClass : TSubclassOf<URTSCommandButtonWidget>(URTSCommandButtonWidget::StaticClass());
+				URTSCommandButtonWidget* Badge = CreateWidget<URTSCommandButtonWidget>(this, BadgeClass);
+				if (!Badge)
+				{
+					return;
+				}
+				Badge->InitBehaviorBadge(Behavior, BadgeSize);
+				Badge->SetVisibility(BehaviorDisplayIcons.Num() < VisibleSlotCount
+					? ESlateVisibility::Visible : ESlateVisibility::Collapsed);
+
+				Icons->AddChildToVerticalBox(Badge);
+				BehaviorDisplayIcons.Add(Behavior.Id, Badge);
+			}
+			else if (!bVisible)
+			{
+				UWidget* Badge = nullptr;
+				if (BehaviorDisplayIcons.RemoveAndCopyValue(Behavior.Id, Badge))
+				{
+					Icons->RemoveChild(Badge);
+					const int32 FirstBadgeIndex = Icons->GetChildrenCount() - BehaviorDisplayIcons.Num();
+					if (UWidget* Next = Icons->GetChildAt(FirstBadgeIndex + VisibleSlotCount - 1))
+					{
+						Next->SetVisibility(ESlateVisibility::Visible);
+					}
+				}
+			}
+		});
+	FRTSUnitData::OnBindUnitBehaviorDisplay().Broadcast(GetWorld(), Entity, Update, BehaviorDisplayUnbinds);
 }
 
 void URTSUnitPanelWidget::ShowSingleContent(const FRTSUnitData& Data)
@@ -631,7 +782,6 @@ void URTSUnitPanelWidget::ShowSingleContent(const FRTSUnitData& Data)
 
 void URTSUnitPanelWidget::ShowCommandProgressItems(const FRTSUnitData& OwnerData, FGuid ResolvedId, bool bCancelled)
 {
-	for (FRTSTimedCommandInstance& Item : ActiveProgressItems) Item = FRTSTimedCommandInstance();
 	TArray<UUserWidget*> Grids;
 	UWidgetBlueprintLibrary::GetAllWidgetsOfClass(this, Grids, URTSCommanderGridWidget::StaticClass(), false);
 	URTSCommanderGridWidget* CommandGrid = nullptr;
@@ -674,8 +824,6 @@ void URTSUnitPanelWidget::ShowCommandProgressItems(const FRTSUnitData& OwnerData
 	if (UnitRosterPane) UnitRosterPane->SetVisibility(bResearch ? ESlateVisibility::SelfHitTestInvisible : ESlateVisibility::Collapsed);
 	if (ActivityQueueContainer) ActivityQueueContainer->SetVisibility(bResearch ? ESlateVisibility::SelfHitTestInvisible : ESlateVisibility::Collapsed);
 	if (!bResearch || !ActivityQueueContainer || !CommandGrid) return;
-	if (UWidget* Row = FindDescendantWidgetByName(this, TEXT("ActiveProductionRow")))
-		Row->SetVisibility(ESlateVisibility::SelfHitTestInvisible);
 	if (EmptyQueueFrames.Num() != QueueSlots)
 	{
 		ActivityQueueContainer->ClearChildren();
@@ -699,58 +847,55 @@ void URTSUnitPanelWidget::ShowCommandProgressItems(const FRTSUnitData& OwnerData
 			EmptyQueueFrames.Add(Frame);
 		}
 	}
-	for (int32 Index = 0; Index < ActiveSlots + QueueSlots; ++Index)
+	if (UUniformGridPanel* ActiveRow = Cast<UUniformGridPanel>(FindDescendantWidgetByName(this, TEXT("ActiveProductionRow"))))
 	{
-		const bool bQueued = Index >= ActiveSlots;
-		const int32 Position = bQueued ? Index - ActiveSlots : Index;
-		const TArray<FRTSTimedCommandInstance>& Items = bQueued ? Waiting : Active;
-		const bool bOccupied = Items.IsValidIndex(Position);
-		UPanelWidget* Host = bQueued ? Cast<UPanelWidget>(ActivityQueueContainer->GetChildAt(Position))
-			: Cast<UPanelWidget>(FindDescendantWidgetByName(this, *FString::Printf(TEXT("ActiveIconHost%d"), Position)));
-		if (!bQueued)
+		bool bHasActiveSlot = false;
+		for (int32 Position = 0; Position < ActiveSlots; ++Position)
 		{
-			if (UWidget* Bounds = FindDescendantWidgetByName(this, *FString::Printf(TEXT("ActiveProductionBounds%d"), Position)))
-				Bounds->SetVisibility(bOccupied ? ESlateVisibility::SelfHitTestInvisible : ESlateVisibility::Collapsed);
-			if (UWidget* ActiveSlot = FindDescendantWidgetByName(this, *FString::Printf(TEXT("ActiveProductionSlot%d"), Position)))
-				ActiveSlot->SetVisibility(ESlateVisibility::SelfHitTestInvisible);
-		}
-		if (!Host) continue;
-		if (!bOccupied)
-		{
-			if (bQueued && EmptyQueueFrames[Position])
+			URTSResearchSlotWidget* ResearchSlot = Cast<URTSResearchSlotWidget>(ActiveRow->GetChildAt(Position));
+			if (!ResearchSlot) continue;
+
+			const FRTSTimedCommandInstance* Item = Active.IsValidIndex(Position) ? &Active[Position] : nullptr;
+			URTSCommandButtonWidget* Button = Item ? CommandGrid->AcquireResearchButton(*Item, OwnerData) : nullptr;
+			if (!Button)
 			{
-				if (EmptyQueueFrames[Position]->GetParent() != Host)
-				{ Host->ClearChildren(); Host->AddChild(EmptyQueueFrames[Position]); }
+				ResearchSlot->ClearTask();
+				ResearchSlot->SetVisibility(ESlateVisibility::Hidden);
+				continue;
 			}
-			else Host->ClearChildren();
+
+			ResearchSlot->SetVisibility(ESlateVisibility::SelfHitTestInvisible);
+			ResearchSlot->ShowTask(*Button, *Item);
+			ProgressButtonSlots.Add(Button);
+			bHasActiveSlot = true;
+		}
+		ActiveRow->SetVisibility(bHasActiveSlot ? ESlateVisibility::SelfHitTestInvisible : ESlateVisibility::Collapsed);
+	}
+
+	for (int32 Position = 0; Position < QueueSlots; ++Position)
+	{
+		UPanelWidget* Host = Cast<UPanelWidget>(ActivityQueueContainer->GetChildAt(Position));
+		if (!Host) continue;
+
+		if (!Waiting.IsValidIndex(Position))
+		{
+			URTSCommandButtonWidget* Empty = EmptyQueueFrames[Position];
+			if (!Empty || Empty->GetParent() != Host)
+			{
+				Host->ClearChildren();
+				if (Empty) Host->AddChild(Empty);
+			}
 			continue;
 		}
-		const FRTSTimedCommandInstance& Item = Items[Position];
-		URTSCommandButtonWidget* Button = CommandGrid->AcquireResearchButton(Item, OwnerData);
+
+		URTSCommandButtonWidget* Button = CommandGrid->AcquireResearchButton(Waiting[Position], OwnerData);
 		if (!Button) continue;
 		if (Button->GetParent() != Host)
-		{ Host->ClearChildren(); Host->AddChild(Button); }
-		ProgressButtonSlots.Add(Button);
-		if (!bQueued)
 		{
-			if (UTextBlock* Status = Cast<UTextBlock>(FindDescendantWidgetByName(this, *FString::Printf(TEXT("ActiveStatus%d"), Position))))
-				Status->SetText(FText::FromString(Item.State == ERTSTimedCommandState::Paused ? TEXT("已暂停") : TEXT("正在研发")));
-			UProgressBar* Progress = Position == 0 ? ActiveProgress0 : ActiveProgress1;
-			ActiveProgressItems[Position] = Item;
-			if (Progress)
-			{
-				Progress->SetPercent(Item.GetProgress01());
-				Progress->SetVisibility(ESlateVisibility::Visible);
-				Progress->TakeWidget()->SetToolTipText(TAttribute<FText>::Create(
-					TAttribute<FText>::FGetter::CreateWeakLambda(this, [this, Position]()
-					{
-						const FRTSTimedCommandInstance& Task = ActiveProgressItems[Position];
-						const float Progress01 = static_cast<float>(Task.GetProgress01());
-						return FText::FromString(FString::Printf(TEXT("%.1f / %.1f 秒"),
-							Progress01 * Task.DurationSeconds, Task.DurationSeconds));
-					})));
-			}
+			Host->ClearChildren();
+			Host->AddChild(Button);
 		}
+		ProgressButtonSlots.Add(Button);
 	}
 }
 
@@ -761,10 +906,25 @@ void URTSUnitPanelWidget::ShowGridContent(const FRTSSelectionView& View)
 	SetContentRoute(View.Mode);
 	const bool bSummary = View.Mode == ERTSSelectionMode::Summary;
 	const TArray<URTSUnitIconWidget*>& Slots = bSummary ? SummaryIconSlots : IconSlots;
-	const int32 VisibleCount = FMath::Min(View.Items.Num(), Slots.Num());
-	for (int32 Index = 0; Index < VisibleCount; ++Index)
+	// A large single-type selection keeps one representative for command lookup.
+	const bool bUseSelectedMembers = !bSummary && View.Items.Num() == 1 && View.Items[0].Count > 1;
+	const ULocalPlayer* Player = bUseSelectedMembers ? GetOwningLocalPlayer() : nullptr;
+	const URTSSelectionSubsystem* Selection = Player ? Player->GetSubsystem<URTSSelectionSubsystem>() : nullptr;
+	if (bUseSelectedMembers && !Selection) return;
+
+	const int32 ItemCount = bUseSelectedMembers ? View.Items[0].Count : View.Items.Num();
+	const int32 LastStartIndex = FMath::Max(0, ItemCount - Slots.Num());
+	FirstVisibleSelectionIndex = FMath::Min(FirstVisibleSelectionIndex, LastStartIndex);
+	if (SelectionScroll)
 	{
-		const FRTSUnitData& Data = View.Items[Index];
+		SelectionScroll->GetParent()->SetVisibility(LastStartIndex > 0 && !Slots.IsEmpty()
+			? ESlateVisibility::SelfHitTestInvisible : ESlateVisibility::Collapsed);
+		SelectionScroll->SetMaxValue(FMath::Max(1, LastStartIndex));
+		SelectionScroll->SetValue(FirstVisibleSelectionIndex);
+	}
+
+	const auto ShowSlot = [&](int32 Index, const FRTSUnitData& Data)
+	{
 		URTSUnitIconWidget* Icon = Slots[Index];
 		Icon->InitData(Data, true, !bSummary, !bSummary, IconSlotSize);
 		Icon->SetIsActive(View.ActiveGroupKey.IsEmpty()
@@ -772,15 +932,48 @@ void URTSUnitPanelWidget::ShowGridContent(const FRTSSelectionView& View)
 		Icon->SetVisibility(ESlateVisibility::Visible);
 		if (bSummary && CountSlots.IsValidIndex(Index))
 		{
-			CountSlots[Index]->SetText(FText::FromString(FString::Printf(TEXT("x%d"), Data.Count)));
+			CountSlots[Index]->SetText(FText::Format(
+				NSLOCTEXT("RTS.UnitDetails", "SelectionCount", "x{0}"), FText::AsNumber(Data.Count)));
 			CountSlots[Index]->SetVisibility(ESlateVisibility::HitTestInvisible);
+		}
+	};
+
+	const int32 VisibleCount = FMath::Min(ItemCount, Slots.Num());
+	for (int32 Index = 0; Index < VisibleCount; ++Index)
+	{
+		const int32 ItemIndex = FirstVisibleSelectionIndex + Index;
+		if (Selection) ShowSlot(Index, Selection->GetSelectedUnitDataAt(ItemIndex));
+		else ShowSlot(Index, View.Items[ItemIndex]);
+	}
+}
+
+FReply URTSUnitPanelWidget::NativeOnMouseWheel(const FGeometry& InGeometry, const FPointerEvent& InMouseEvent)
+{
+	if (SelectionScroll && SelectionScroll->GetParent()->IsVisible())
+	{
+		const int32 PerRow = SummaryIconContainer && SummaryIconContainer->IsVisible() ? MaxColumns / 2 : MaxColumns;
+		OnSelectionScrolled(FirstVisibleSelectionIndex - InMouseEvent.GetWheelDelta() * PerRow);
+		return FReply::Handled();
+	}
+	return Super::NativeOnMouseWheel(InGeometry, InMouseEvent);
+}
+
+void URTSUnitPanelWidget::OnSelectionScrolled(float Value)
+{
+	const int32 Index = FMath::RoundToInt(FMath::Clamp(Value, 0.0f, SelectionScroll->GetMaxValue()));
+	if (FirstVisibleSelectionIndex == Index) return;
+	if (ULocalPlayer* Player = GetOwningLocalPlayer())
+	{
+		if (URTSSelectionSubsystem* Selection = Player->GetSubsystem<URTSSelectionSubsystem>())
+		{
+			FirstVisibleSelectionIndex = Index;
+			ShowGridContent(Selection->GetSelectionView());
 		}
 	}
 }
 
 void URTSUnitPanelWidget::HideGridSlots()
 {
-	for (FRTSTimedCommandInstance& Item : ActiveProgressItems) Item = FRTSTimedCommandInstance();
 	for (URTSCommandButtonWidget* ProgressButton : ProgressButtonSlots)
 		if (ProgressButton) ProgressButton->SetVisibility(ESlateVisibility::Hidden);
 
@@ -812,21 +1005,34 @@ void URTSUnitPanelWidget::RefreshSingleUnitDetail(const FRTSUnitData& Data)
 		return;
 	}
 
-	if (UImage* UnitIconImage = Cast<UImage>(FindDescendantWidgetByName(DetailRoot, TEXT("UnitIconImage"))))
+	URTSCommandButtonWidget* PortraitButton = Cast<URTSCommandButtonWidget>(
+		FindDescendantWidgetByName(DetailRoot, TEXT("UnitPortraitButton")));
+	UImage* PortraitImage = PortraitButton
+		? Cast<UImage>(PortraitButton->GetWidgetFromName(TEXT("IconImage")))
+		: Cast<UImage>(FindDescendantWidgetByName(DetailRoot, TEXT("UnitIconImage")));
+	if (PortraitImage)
 	{
 		UTexture2D* DetailTexture = Data.Portrait ? Data.Portrait : Data.Icon;
 		if (DetailTexture)
 		{
-			UnitIconImage->SetBrushFromTexture(DetailTexture);
-			UnitIconImage->SetColorAndOpacity(FLinearColor::White);
-			UnitIconImage->SetVisibility(ESlateVisibility::HitTestInvisible);
+			PortraitImage->SetBrushFromTexture(DetailTexture);
+			PortraitImage->SetColorAndOpacity(FLinearColor::White);
+			PortraitImage->SetVisibility(ESlateVisibility::HitTestInvisible);
 		}
 		else
 		{
-			UnitIconImage->SetColorAndOpacity(FLinearColor::Transparent);
-			UnitIconImage->SetVisibility(ESlateVisibility::Hidden);
+			PortraitImage->SetColorAndOpacity(FLinearColor::Transparent);
+			PortraitImage->SetVisibility(ESlateVisibility::Hidden);
 		}
-		UnitIconImage->SetDesiredSizeOverride(FVector2D(IconSlotSize, IconSlotSize));
+		PortraitImage->SetDesiredSizeOverride(FVector2D(IconSlotSize, IconSlotSize));
+		if (PortraitButton)
+		{
+			if (USizeBox* PortraitSize = Cast<USizeBox>(PortraitButton->GetRootWidget()))
+			{
+				PortraitSize->SetWidthOverride(IconSlotSize);
+				PortraitSize->SetHeightOverride(IconSlotSize);
+			}
+		}
 	}
 
 	if (UTextBlock* NameText = Cast<UTextBlock>(FindDescendantWidgetByName(DetailRoot, TEXT("UnitNameText"))))
@@ -837,62 +1043,157 @@ void URTSUnitPanelWidget::RefreshSingleUnitDetail(const FRTSUnitData& Data)
 		NameText->SetVisibility(ESlateVisibility::HitTestInvisible);
 	}
 
-	auto SetOptionalDetailText = [this, DetailRoot](FName WidgetName, const FString& Value)
+	if (UWidget* Portrait = FindDescendantWidgetByName(DetailRoot, TEXT("UnitPortraitScale")))
 	{
-		if (UTextBlock* TextBlock = Cast<UTextBlock>(FindDescendantWidgetByName(DetailRoot, WidgetName)))
+		Portrait->SetVisibility(ESlateVisibility::Visible);
+		TArray<FText> Details;
+		if (Data.MaxHealth > 0.0f)
 		{
-			TextBlock->SetText(FText::FromString(Value));
-			TextBlock->SetVisibility(Value.TrimStartAndEnd().IsEmpty()
-				? ESlateVisibility::Collapsed
-				: ESlateVisibility::HitTestInvisible);
+			Details.Add(FText::Format(NSLOCTEXT("RTS.UnitDetails", "PortraitLife", "生命值 {0} / {1}"),
+				FText::AsNumber(FMath::RoundToInt(Data.Health)), FText::AsNumber(FMath::RoundToInt(Data.MaxHealth))));
 		}
-	};
+		if (!Data.Role.IsEmpty())
+		{
+			Details.Add(FText::FromString(Data.Role));
+		}
+		if (Data.ArmorReduction > 0.0f)
+		{
+			Details.Add(FText::Format(NSLOCTEXT("RTS.UnitDetails", "PortraitArmor", "护甲 {0}"),
+				FText::AsNumber(Data.ArmorReduction)));
+		}
+		Portrait->SetToolTip(URTSTooltipWidget::CreateTextTooltip(this, FText::FromString(Data.Name),
+			FText::Join(FText::FromString(TEXT("<n/>")), Details)));
+	}
 
-	SetOptionalDetailText(TEXT("UnitClassificationText"), Data.OrganizationLabel.IsEmpty()
-		? Data.UnitCategory : Data.OrganizationLabel + TEXT(" - ") + Data.UnitCategory);
-	SetOptionalDetailText(TEXT("WeaponStats"), Data.bHasWeapon
-		? FString::Printf(TEXT("基础伤害  %.0f\n射程  %.0f\n冷却  %.1fs"), Data.WeaponDamage, Data.WeaponRange, Data.WeaponPeriod)
-		: TEXT("无武器"));
-	SetOptionalDetailText(TEXT("ArmorStats"), FString::Printf(TEXT("%s\n%s"), *FText::FromStringTable(TEXT("/Game/UI/HeadUpDisplay/UnitGallery/ST_UnitDescriptions.ST_UnitDescriptions"), TEXT("Stat.Armor")).ToString(), *FText::AsNumber(Data.ArmorReduction).ToString()));
+	for (const TCHAR* Name : {
+		TEXT("UnitRoleText"), TEXT("RoleText"), TEXT("RoleValue"),
+		TEXT("UnitTypeText"), TEXT("TypeText"), TEXT("TypeValue"), TEXT("AnnouncerText"), TEXT("AnnouncerValue"),
+		TEXT("WeaponTitle"), TEXT("WeaponStats"), TEXT("ArmorTitle"), TEXT("ArmorStats")})
+	{
+		if (UWidget* Widget = FindDescendantWidgetByName(DetailRoot, Name))
+		{
+			Widget->SetVisibility(ESlateVisibility::Collapsed);
+		}
+	}
+
+	const URTSInputPanelSettings* Settings = RTSUnitTypeProtocol::GetSettings();
+	FText ArmorType;
+	if (Settings)
+	{
+		TSoftObjectPtr<UTexture2D> ArmorIcon = Settings->ArmorPresentationIcons.FindRef(FName(*Data.UnitAssetPath));
+		if (ArmorIcon.IsNull())
+		{
+			ArmorIcon = Settings->ArmorPresentationIcons.FindRef(FName(*Data.TypeKey));
+		}
+		UTexture2D* ArmorTexture = ArmorIcon.LoadSynchronous();
+		const UTexture2D* SpecificArmorTexture = ArmorTexture;
+		if (!ArmorTexture)
+		{
+			ArmorTexture = Settings->ArmorPresentationIcons.FindRef(FName(TEXT("Default"))).LoadSynchronous();
+		}
+		if (ArmorTexture)
+		{
+			if (UImage* ArmorImage = Cast<UImage>(FindDescendantWidgetByName(DetailRoot, TEXT("ArmorImage"))))
+			{
+				ArmorImage->SetBrushFromTexture(ArmorTexture);
+			}
+		}
+		if (SpecificArmorTexture)
+		{
+			if (const FText* Name = Settings->ArmorPresentationNames.Find(SpecificArmorTexture->GetFName()))
+			{
+				ArmorType = *Name;
+			}
+		}
+	}
+
+	const ESlateVisibility ClassificationVisibility = ArmorType.IsEmpty()
+		? ESlateVisibility::Hidden : ESlateVisibility::HitTestInvisible;
+	if (UTextBlock* Classification = Cast<UTextBlock>(FindDescendantWidgetByName(DetailRoot, TEXT("UnitClassificationText"))))
+	{
+		Classification->SetText(ArmorType);
+		Classification->SetVisibility(ClassificationVisibility);
+	}
+
+	const FText ArmorTitle = ArmorType.IsEmpty() ? NSLOCTEXT("RTS.UnitDetails", "Armor", "护甲") : ArmorType;
+	FText WeaponTitle = NSLOCTEXT("RTS.UnitDetails", "Weapon", "武器");
+	if (Data.bHasWeapon)
+	{
+		UTexture2D* WeaponTexture = nullptr;
+		if (Settings)
+		{
+			const FName DefaultId = Settings->WeaponPresentationByType.FindRef(FName(TEXT("Default")));
+			const FName AssignedId = Settings->WeaponPresentationByType.FindRef(FName(*Data.TypeKey));
+			const FName PresentationId = AssignedId.IsNone() ? DefaultId : AssignedId;
+
+			const FText* Name = Settings->WeaponPresentationNames.Find(PresentationId);
+			if ((!Name || Name->IsEmpty()) && PresentationId != DefaultId)
+			{
+				Name = Settings->WeaponPresentationNames.Find(DefaultId);
+			}
+			if (Name && !Name->IsEmpty())
+			{
+				WeaponTitle = *Name;
+			}
+
+			WeaponTexture = Settings->WeaponPresentationIcons.FindRef(PresentationId).LoadSynchronous();
+			if (!WeaponTexture && PresentationId != DefaultId)
+			{
+				WeaponTexture = Settings->WeaponPresentationIcons.FindRef(DefaultId).LoadSynchronous();
+			}
+		}
+
+		if (UImage* WeaponImage = Cast<UImage>(FindDescendantWidgetByName(DetailRoot, TEXT("WeaponImage"))))
+		{
+			if (!WeaponTexture)
+			{
+				const URTSInputPanelSettings* PanelSettings = GetDefault<URTSInputPanelSettings>();
+				WeaponTexture = PanelSettings ? PanelSettings->DefaultWeaponPresentationIcon.Get() : nullptr;
+			}
+			WeaponImage->SetBrushFromTexture(WeaponTexture);
+		}
+	}
+
 	for (const TCHAR* Part : {TEXT("Weapon"), TEXT("Armor")})
 	{
 		UWidget* Card = FindDescendantWidgetByName(DetailRoot, *FString::Printf(TEXT("%sCard"), Part));
 		if (!Card) continue;
+		const bool bWeapon = FCString::Strcmp(Part, TEXT("Weapon")) == 0;
+		if (bWeapon && !Data.bHasWeapon)
+		{
+			Card->SetVisibility(ESlateVisibility::Collapsed);
+			continue;
+		}
 		URTSTooltipWidget* Tooltip = Cast<URTSTooltipWidget>(Card->GetToolTip());
 		if (!Tooltip)
 		{
-			Tooltip = CreateWidget<URTSTooltipWidget>(this, LoadClass<URTSTooltipWidget>(nullptr,
-				TEXT("/Game/UI/HeadUpDisplay/ControlGird/ButtonMessage.ButtonMessage_C")));
+			const URTSInputPanelSettings* PanelSettings = GetDefault<URTSInputPanelSettings>();
+			UClass* LoadedTooltipClass = PanelSettings ? PanelSettings->TooltipWidgetClass.Get() : nullptr;
+			Tooltip = LoadedTooltipClass ? CreateWidget<URTSTooltipWidget>(this, LoadedTooltipClass) : nullptr;
 			Card->SetToolTip(Tooltip);
 		}
 		Card->SetVisibility(ESlateVisibility::Visible);
 		if (Tooltip)
 		{
-			const bool bWeapon = FCString::Strcmp(Part, TEXT("Weapon")) == 0;
 			FRTSCommandState Detail;
-			if (bWeapon && Data.bHasWeapon)
+			if (bWeapon)
 			{
 				Detail.EffectRows = {
-					{FText::FromString(TEXT("伤害")), FText::AsNumber(Data.WeaponDamage), TEXT("Damage")},
-					{FText::FromString(TEXT("射程")), FText::AsNumber(Data.WeaponRange), TEXT("Range")},
-					{FText::FromString(TEXT("攻击间隔")), FText::Format(FText::FromString(TEXT("{0} s")), FText::AsNumber(Data.WeaponPeriod)), TEXT("ResearchTime")}
+					{NSLOCTEXT("RTSInputSystem", "WeaponStatDamage", "伤害"), FText::AsNumber(Data.WeaponDamage), TEXT("Damage")},
+					{NSLOCTEXT("RTSInputSystem", "WeaponStatRange", "射程"), FText::AsNumber(Data.WeaponRange), TEXT("Range")},
+					{NSLOCTEXT("RTSInputSystem", "WeaponStatPeriod", "攻击间隔"), FText::Format(NSLOCTEXT("RTSInputSystem", "WeaponStatPeriodUnit", "{0} s"), FText::AsNumber(Data.WeaponPeriod)), TEXT("ResearchTime")}
 				};
 			}
-			else if (!bWeapon)
-				Detail.EffectRows.Add({FText::FromStringTable(TEXT("/Game/UI/HeadUpDisplay/UnitGallery/ST_UnitDescriptions.ST_UnitDescriptions"), TEXT("Stat.Armor")), FText::AsNumber(Data.ArmorReduction), TEXT("Armor")});
-			else Detail.Description = FText::FromString(TEXT("无武器"));
-			Tooltip->SetTooltipContent(FText::FromString(bWeapon ? TEXT("武器") : TEXT("护甲")), Detail, nullptr);
+			else
+			{
+				const URTSInputPanelSettings* PanelSettings = GetDefault<URTSInputPanelSettings>();
+				const FName TableId = PanelSettings ? FName(*PanelSettings->UnitDescriptionsStringTable.GetAssetPathString()) : NAME_None;
+				Detail.EffectRows.Add({FText::FromStringTable(TableId, TEXT("Stat.Armor")), FText::AsNumber(Data.ArmorReduction), TEXT("Armor")});
+			}
+			Tooltip->SetTooltipContent(bWeapon ? WeaponTitle : ArmorTitle, Detail, nullptr);
 		}
 	}
 	RefreshSingleUnitHealth(Data);
-	SetOptionalDetailText(TEXT("UnitRoleText"), Data.Role);
-	SetOptionalDetailText(TEXT("RoleText"), Data.Role);
-	SetOptionalDetailText(TEXT("RoleValue"), Data.Role);
-	SetOptionalDetailText(TEXT("UnitTypeText"), Data.TypeKey);
-	SetOptionalDetailText(TEXT("TypeText"), Data.TypeKey);
-	SetOptionalDetailText(TEXT("TypeValue"), Data.TypeKey);
-	SetOptionalDetailText(TEXT("AnnouncerText"), Data.AnnouncerId.ToString());
-	SetOptionalDetailText(TEXT("AnnouncerValue"), Data.AnnouncerId.ToString());
 
 	RefreshSingleUnitActivity(Data);
 
@@ -936,53 +1237,21 @@ void URTSUnitPanelWidget::RefreshSingleUnitHealth(const FRTSUnitData& Data)
 
 void URTSUnitPanelWidget::RefreshSingleUnitActivity(const FRTSUnitData& Data)
 {
-	UWidget* DetailRoot = this;
-	if (!DetailRoot)
-	{
-		return;
-	}
-
-	FString ActivityText;
-	if (Data.bHasProductionCapacity)
-	{
-		ActivityText = FString::Printf(TEXT("产能 %d/%d"),
-			Data.ProductionBusyLanes,
-			Data.ProductionTotalLanes);
-		if (Data.ProductionQueuedOrders > 0)
-		{
-			ActivityText += FString::Printf(TEXT("  等待 %d"), Data.ProductionQueuedOrders);
-		}
-	}
-	if (Data.bHasActivity && Data.CommandProgressItems.IsEmpty())
-	{
-		if (!ActivityText.IsEmpty())
-		{
-			ActivityText += TEXT("  ·  ");
-		}
-		ActivityText += Data.ActivityLabel.ToString();
-		if (Data.ActivityRemainingSeconds > 0.0f)
-		{
-			ActivityText += FString::Printf(TEXT("  %.1fs"), Data.ActivityRemainingSeconds);
-		}
-		if (Data.ActivityQueueCount > 1)
-		{
-			ActivityText += FString::Printf(TEXT("  队列 %d"), Data.ActivityQueueCount);
-		}
-	}
+	const bool bShowActivity = Data.bHasActivity && Data.CommandProgressItems.IsEmpty();
 	if (UTextBlock* TextBlock = Cast<UTextBlock>(
-			FindDescendantWidgetByName(DetailRoot, TEXT("ActivityText"))))
+			FindDescendantWidgetByName(this, TEXT("ActivityText"))))
 	{
-		TextBlock->SetText(FText::FromString(ActivityText));
+		TextBlock->SetText(bShowActivity ? Data.ActivityLabel : FText::GetEmpty());
 		TextBlock->SetVisibility(
-			ActivityText.TrimStartAndEnd().IsEmpty()
-				? ESlateVisibility::Collapsed
-				: ESlateVisibility::HitTestInvisible);
+			bShowActivity && !Data.ActivityLabel.IsEmpty()
+				? ESlateVisibility::HitTestInvisible
+				: ESlateVisibility::Collapsed);
 	}
-	if (UProgressBar* ActivityBar = Cast<UProgressBar>(FindDescendantWidgetByName(DetailRoot, TEXT("ActivityBar"))))
+	if (UProgressBar* ActivityBar = Cast<UProgressBar>(FindDescendantWidgetByName(this, TEXT("ActivityBar"))))
 	{
 		ActivityBar->SetIsMarquee(false);
 		ActivityBar->SetPercent(FMath::Clamp(Data.ActivityProgress, 0.0f, 1.0f));
-		ActivityBar->SetVisibility(Data.bHasActivity && Data.CommandProgressItems.IsEmpty()
+		ActivityBar->SetVisibility(bShowActivity
 			? ESlateVisibility::HitTestInvisible
 			: ESlateVisibility::Collapsed);
 	}

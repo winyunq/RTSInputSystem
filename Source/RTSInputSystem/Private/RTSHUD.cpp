@@ -10,6 +10,10 @@
 #include "Engine/Texture2D.h"
 #include "EngineUtils.h"
 #include "GameFramework/PlayerController.h"
+#include "Fragments/Select.h"
+#include "Fragments/Team.h"
+#include "MassEntityManager.h"
+#include "MassEntitySubsystem.h"
 
 bool ARTSHUD::ResolveSingleSelectableAtScreenPosition(
 	APlayerController* PlayerController,
@@ -187,6 +191,177 @@ bool ARTSHUD::ResolveSingleSelectableAtScreenPosition(
 	}
 
 	return OutActor != nullptr || OutEntity.IsSet();
+}
+
+ERTSPointerHoverRelation ARTSHUD::ResolvePointerHoverTarget(
+	APlayerController* PlayerController,
+	const FVector2D& ScreenPosition,
+	AActor*& OutActor,
+	FEntityHandle& OutEntity,
+	FVector& OutWorldLocation)
+{
+	OutActor = nullptr;
+	OutEntity.Reset();
+	OutWorldLocation = FVector::ZeroVector;
+	if (!PlayerController || !PlayerController->PlayerCameraManager)
+	{
+		return ERTSPointerHoverRelation::None;
+	}
+
+	UWorld* World = PlayerController->GetWorld();
+	if (!World)
+	{
+		return ERTSPointerHoverRelation::None;
+	}
+
+	URTSSelectionSubsystem* SelectionSubsystem = nullptr;
+	if (const ULocalPlayer* LocalPlayer = PlayerController->GetLocalPlayer())
+	{
+		SelectionSubsystem = LocalPlayer->GetSubsystem<URTSSelectionSubsystem>();
+	}
+	const int32 PlayerTeam = SelectionSubsystem ? SelectionSubsystem->GetPlayerTeamIndex() : INDEX_NONE;
+
+	const FVector CameraLocation = PlayerController->PlayerCameraManager->GetCameraLocation();
+	float ActorDistanceSq = TNumericLimits<float>::Max();
+	FVector RayOrigin = FVector::ZeroVector;
+	FVector RayDirection = FVector::ForwardVector;
+	if (PlayerController->DeprojectScreenPositionToWorld(ScreenPosition.X, ScreenPosition.Y, RayOrigin, RayDirection))
+	{
+		const FVector RayEnd = RayOrigin + RayDirection * 1000000.0f;
+		FCollisionQueryParams QueryParams(SCENE_QUERY_STAT(RTSPointerHoverActor), true);
+		TArray<FHitResult> ActorHits;
+		World->LineTraceMultiByChannel(ActorHits, RayOrigin, RayEnd, ECC_Visibility, QueryParams);
+		for (const FHitResult& Hit : ActorHits)
+		{
+			AActor* Candidate = Hit.GetActor();
+			for (int32 ParentDepth = 0; Candidate && ParentDepth < 4; ++ParentDepth)
+			{
+				if (Candidate->FindComponentByClass<URTSSelectable>())
+				{
+					break;
+				}
+				Candidate = Candidate->GetAttachParentActor();
+			}
+			if (!Candidate || !Candidate->FindComponentByClass<URTSSelectable>())
+			{
+				continue;
+			}
+			const float CandidateDistanceSq = FVector::DistSquared(CameraLocation, Hit.ImpactPoint);
+			if (CandidateDistanceSq < ActorDistanceSq)
+			{
+				OutActor = Candidate;
+				OutWorldLocation = Hit.ImpactPoint;
+				ActorDistanceSq = CandidateDistanceSq;
+			}
+		}
+	}
+
+	FEntityHandle MassCandidate;
+	FVector MassLocation = FVector::ZeroVector;
+	float MassDistanceSq = TNumericLimits<float>::Max();
+	const URTSInputPanelSettings* Settings = GetDefault<URTSInputPanelSettings>();
+	const float HalfSize = FMath::Clamp(Settings ? Settings->SelectionClickHalfSizePixels : 3.0f, 1.0f, 12.0f);
+	const FVector2D ScreenPoints[4] =
+	{
+		ScreenPosition + FVector2D(-HalfSize, -HalfSize),
+		ScreenPosition + FVector2D(-HalfSize, HalfSize),
+		ScreenPosition + FVector2D(HalfSize, HalfSize),
+		ScreenPosition + FVector2D(HalfSize, -HalfSize)
+	};
+	FViewTracePoints TracePoints;
+	TracePoints.ViewPoint = CameraLocation;
+	for (const FVector2D& Point : ScreenPoints)
+	{
+		FVector WorldPosition = FVector::ZeroVector;
+		FVector WorldDirection = FVector::ForwardVector;
+		if (PlayerController->DeprojectScreenPositionToWorld(Point.X, Point.Y, WorldPosition, WorldDirection))
+		{
+			TracePoints.SelectionPoints.Add(WorldPosition + WorldDirection * 100000.0f);
+		}
+	}
+	if (TracePoints.SelectionPoints.Num() == 4)
+	{
+		bool bHitMass = false;
+		TArray<FTraceResult> Results;
+#if WITH_EDITOR
+		FTraceDrawDebugConfig DebugConfig;
+		DebugConfig.bDrawDebugShape = false;
+		DebugConfig.Duration = 0.0f;
+		UMassBattleFuncLib::ViewTraceForAgents(
+			PlayerController, bHitMass, Results, 1, TracePoints, false, FVector::ZeroVector,
+			1.0f, ESortMode::NearToFar, CameraLocation, FEntityArray(), FMassBattleQuery(), DebugConfig);
+#else
+		UMassBattleFuncLib::ViewTraceForAgents(
+			PlayerController, bHitMass, Results, 1, TracePoints, false, FVector::ZeroVector,
+			1.0f, ESortMode::NearToFar, CameraLocation);
+#endif
+		if (bHitMass && !Results.IsEmpty())
+		{
+			MassCandidate = Results[0].Entity;
+			MassLocation = Results[0].EntityLocation;
+			MassDistanceSq = FVector::DistSquared(CameraLocation, MassLocation);
+		}
+	}
+
+	if (MassCandidate.IsSet() && MassDistanceSq < ActorDistanceSq)
+	{
+		OutActor = nullptr;
+		OutEntity = MassCandidate;
+		OutWorldLocation = MassLocation;
+		UMassEntitySubsystem* MassSubsystem = World->GetSubsystem<UMassEntitySubsystem>();
+		if (!MassSubsystem)
+		{
+			return ERTSPointerHoverRelation::Neutral;
+		}
+		const FMassEntityManager& EntityManager = MassSubsystem->GetEntityManager();
+		const FMassEntityHandle NativeHandle(OutEntity.Index, OutEntity.Serial);
+		if (!EntityManager.IsEntityActive(NativeHandle))
+		{
+			return ERTSPointerHoverRelation::None;
+		}
+		if (const FSelect* Select = EntityManager.GetFragmentDataPtr<FSelect>(NativeHandle);
+			Select && !Select->bEnable)
+		{
+			return ERTSPointerHoverRelation::Unselectable;
+		}
+		if (const FTeam* Team = EntityManager.GetFragmentDataPtr<FTeam>(NativeHandle);
+			Team && PlayerTeam != INDEX_NONE)
+		{
+			if (Team->index == PlayerTeam)
+			{
+				return ERTSPointerHoverRelation::Friendly;
+			}
+			if (Team->index == 0 || Team->index == INDEX_NONE)
+			{
+				return ERTSPointerHoverRelation::Neutral;
+			}
+			return ERTSPointerHoverRelation::Enemy;
+		}
+		return ERTSPointerHoverRelation::Neutral;
+	}
+
+	if (OutActor)
+	{
+		OutEntity.Reset();
+		if (const URTSSelectable* Selectable = OutActor->FindComponentByClass<URTSSelectable>())
+		{
+			if (PlayerTeam != INDEX_NONE)
+			{
+				if (Selectable->TeamIndex == PlayerTeam)
+				{
+					return ERTSPointerHoverRelation::Friendly;
+				}
+				if (Selectable->TeamIndex == 0)
+				{
+					return ERTSPointerHoverRelation::Neutral;
+				}
+				return ERTSPointerHoverRelation::Enemy;
+			}
+		}
+		return ERTSPointerHoverRelation::Neutral;
+	}
+
+	return ERTSPointerHoverRelation::None;
 }
 
 // Constructor implementation: Initializes default values.
@@ -397,71 +572,14 @@ void ARTSHUD::PerformScreenSelection(
 		SelectionSubsystem = LocalPlayer->GetSubsystem<URTSSelectionSubsystem>();
 	}
 
-	auto CollectSelectableActors = [PlayerController](
-		const FVector2D& RectStart,
-		const FVector2D& RectEnd,
+	// 本项目为纯 MassEntity 架构，不存在可选中 Actor 单位，框选直接走下方 CollectMassEntities (ViewTraceForAgents)。
+	// @warning 严禁恢复 TActorIterator<AActor> 全图扫描或手写 8 顶点包围盒投影。
+	auto CollectSelectableActors = [](
+		const FVector2D& /*RectStart*/,
+		const FVector2D& /*RectEnd*/,
 		TArray<AActor*>& OutActors)
 	{
 		OutActors.Reset();
-		TArray<AActor*> RawActors;
-
-		// This helper can be called from input events, where AHUD::Canvas is not
-		// valid. Project through the player controller instead of calling the
-		// Canvas-backed AHUD::GetActorsInSelectionRectangle API.
-		if (UWorld* World = PlayerController->GetWorld())
-		{
-			FBox2D SelectionRectangle(ForceInit);
-			SelectionRectangle += RectStart;
-			SelectionRectangle += RectEnd;
-
-			static const FVector BoundsPointMapping[8] =
-			{
-				FVector(1.0f, 1.0f, 1.0f), FVector(1.0f, 1.0f, -1.0f),
-				FVector(1.0f, -1.0f, 1.0f), FVector(1.0f, -1.0f, -1.0f),
-				FVector(-1.0f, 1.0f, 1.0f), FVector(-1.0f, 1.0f, -1.0f),
-				FVector(-1.0f, -1.0f, 1.0f), FVector(-1.0f, -1.0f, -1.0f)
-			};
-
-			for (TActorIterator<AActor> It(World); It; ++It)
-			{
-				AActor* Actor = *It;
-				if (!Actor || !Actor->FindComponentByClass<URTSSelectable>())
-				{
-					continue;
-				}
-
-				const FBox ActorBounds = Actor->GetComponentsBoundingBox(false);
-				if (!ActorBounds.IsValid)
-				{
-					continue;
-				}
-
-				const FVector Center = ActorBounds.GetCenter();
-				const FVector Extent = ActorBounds.GetExtent();
-				FBox2D ActorScreenBounds(ForceInit);
-				for (const FVector& PointMapping : BoundsPointMapping)
-				{
-					FVector2D ScreenPoint;
-					if (PlayerController->ProjectWorldLocationToScreen(Center + PointMapping * Extent, ScreenPoint, false))
-					{
-						ActorScreenBounds += ScreenPoint;
-					}
-				}
-
-				if (ActorScreenBounds.bIsValid && SelectionRectangle.Intersect(ActorScreenBounds))
-				{
-					RawActors.Add(Actor);
-				}
-			}
-		}
-
-		for (AActor* Actor : RawActors)
-		{
-			if (Actor && Actor->FindComponentByClass<URTSSelectable>())
-			{
-				OutActors.AddUnique(Actor);
-			}
-		}
 	};
 
 	auto CollectMassEntities = [PlayerController, SelectionSubsystem, ClickThresholdSq](

@@ -136,6 +136,8 @@ void URTSTooltipWidget::SetContentWidth(float Width)
 void URTSTooltipWidget::UpdateTooltip(URTSCommandButton* Data, AActor* Executor, URTSCommandButtonWidget* SourceButton)
 {
 	if (!Data) return;
+	// Button subclasses (e.g. URTSTechnologyResearchButton) own authored cost/duration
+	// and override GetCommandStateForContext to merge them with dynamic context state.
 	const FRTSCommandState& State = SourceButton ? SourceButton->GetTooltipState()
 		: Data->GetCommandStateForContext(this, Executor ? Executor : GetOwningPlayer());
 

@@ -1,6 +1,7 @@
 // Copyright 2024 Jesus Bracho All Rights Reserved.
 
 #include "RTSSelector.h"
+#include "UI/RTSStrategyCursorWidgets.h"
 
 #include "DataAssets/MassBattleAgentConfigDataAsset.h"
 #include "Rendering/MassBattleAgentRenderer.h"
@@ -623,12 +624,19 @@ namespace
 		Footprint->SetVisibility(false, true);
 		Footprint->SetHiddenInGame(false, true);
 
-		UStaticMesh* PlaneMesh = LoadObject<UStaticMesh>(
-			nullptr,
-			TEXT("/Engine/BasicShapes/Plane.Plane"));
-		UMaterialInterface* SurfaceMaterial = LoadObject<UMaterialInterface>(
-			nullptr,
-			TEXT("/RTSInputSystem/Feedback/M_RTSBuildPlacementGridSurface.M_RTSBuildPlacementGridSurface"));
+		static TWeakObjectPtr<UStaticMesh> CachedPlaneMesh;
+		if (!CachedPlaneMesh.IsValid())
+		{
+			CachedPlaneMesh = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Plane.Plane"));
+		}
+		static TWeakObjectPtr<UMaterialInterface> CachedSurfaceMaterial;
+		if (!CachedSurfaceMaterial.IsValid())
+		{
+			CachedSurfaceMaterial = LoadObject<UMaterialInterface>(
+				nullptr, TEXT("/RTSInputSystem/Feedback/M_RTSBuildPlacementGridSurface.M_RTSBuildPlacementGridSurface"));
+		}
+		UStaticMesh* PlaneMesh = CachedPlaneMesh.Get();
+		UMaterialInterface* SurfaceMaterial = CachedSurfaceMaterial.Get();
 		if (PlaneMesh)
 		{
 			Footprint->SetStaticMesh(PlaneMesh);
@@ -789,7 +797,7 @@ namespace
 // Sets default values for this component's properties
 URTSSelector::URTSSelector(): PlayerController(nullptr), HUD(nullptr), bIsSelecting(false)
 {
-	PrimaryComponentTick.bCanEverTick = false;
+	PrimaryComponentTick.bCanEverTick = true;
 	PrimaryComponentTick.bStartWithTickEnabled = false;
 
 	// Add defaults for input actions
@@ -932,6 +940,7 @@ void URTSSelector::EndPlay(const EEndPlayReason::Type EndPlayReason)
 	UnbindTopSelectButtons();
 	ClearSelectedPathPreview();
 	ClearMoveCommandFeedback();
+	DestroyCommandFeedbackPool();
 	EndHashGridSelectionPreview();
 	DestroyBuildPlacementPreviewActor();
 	Super::EndPlay(EndPlayReason);
@@ -1029,7 +1038,8 @@ void URTSSelector::TryBindTopSelectButtons()
 		return;
 	}
 
-	UClass* TopSelectClass = LoadClass<UUserWidget>(nullptr, TEXT("/Game/UI/HeadUpDisplay/TopSelect.TopSelect_C"));
+	const URTSInputPanelSettings* PanelSettings = GetDefault<URTSInputPanelSettings>();
+	UClass* TopSelectClass = PanelSettings ? PanelSettings->TopSelectWidgetClass.Get() : nullptr;
 	if (!TopSelectClass)
 	{
 		return;
@@ -1257,6 +1267,10 @@ void URTSSelector::RefreshPointerWorldState(
 	else if (bIsTargeting && bIsHashGridSelecting)
 	{
 		UpdateHashGridSelectionPreview();
+	}
+	else if (bIsTargeting && !bIsHashGridSelecting)
+	{
+		UpdateTargetingHoverCursor(ScreenPosition);
 	}
 	else if (!bIsTargeting)
 	{
@@ -1535,11 +1549,23 @@ void URTSSelector::InstallStrategyMouseCursors()
 		return;
 	}
 
-	// Platform cursors remain responsive even when the render/game frame stalls.
-	ViewportClient->SetUseSoftwareCursorWidgets(false);
+	if (!StrategyCursors)
+	{
+		StrategyCursors = MakeShared<FRTSStrategyCursorSet>();
+	}
+	StrategyCursors->Install(*ViewportClient, Settings->StrategyMouseCursorSize);
 
+	PlayerController->bShowMouseCursor = true;
 	PlayerController->DefaultMouseCursor = EMouseCursor::Default;
 	PlayerController->CurrentMouseCursor = EMouseCursor::Default;
+
+	if (Settings->bLockMouseToViewport)
+	{
+		FInputModeGameAndUI InputMode;
+		InputMode.SetLockMouseToViewportBehavior(EMouseLockMode::LockAlways);
+		InputMode.SetHideCursorDuringCapture(false);
+		PlayerController->SetInputMode(InputMode);
+	}
 }
 
 void URTSSelector::RestoreStrategyMouseCursors()
@@ -1547,20 +1573,83 @@ void URTSSelector::RestoreStrategyMouseCursors()
 	ULocalPlayer* LocalPlayer = PlayerController
 		? PlayerController->GetLocalPlayer()
 		: nullptr;
-	if (UGameViewportClient* ViewportClient =
-		LocalPlayer ? LocalPlayer->ViewportClient : nullptr)
+	UGameViewportClient* ViewportClient =
+		LocalPlayer ? LocalPlayer->ViewportClient : nullptr;
+	if (StrategyCursors)
+	{
+		StrategyCursors->Uninstall(ViewportClient);
+		StrategyCursors.Reset();
+	}
+	else if (ViewportClient)
 	{
 		ViewportClient->SetUseSoftwareCursorWidgets(false);
-		ViewportClient->SetSoftwareCursorWidget(
-			EMouseCursor::Default,
-			TSharedPtr<SWidget>());
-		ViewportClient->SetSoftwareCursorWidget(
-			EMouseCursor::GrabHand,
-			TSharedPtr<SWidget>());
-		ViewportClient->SetSoftwareCursorWidget(
-			EMouseCursor::Crosshairs,
-			TSharedPtr<SWidget>());
 		ViewportClient->RebuildCursors();
+	}
+	const URTSInputPanelSettings* Settings = GetDefault<URTSInputPanelSettings>();
+	if (PlayerController && Settings && Settings->bLockMouseToViewport)
+	{
+		FInputModeGameAndUI InputMode;
+		InputMode.SetLockMouseToViewportBehavior(EMouseLockMode::DoNotLock);
+		InputMode.SetHideCursorDuringCapture(false);
+		PlayerController->SetInputMode(InputMode);
+	}
+}
+
+void URTSSelector::SetEdgeScrollDirection(const FIntPoint& ScreenDir)
+{
+	const FIntPoint Clamped(FMath::Clamp(ScreenDir.X, -1, 1), FMath::Clamp(ScreenDir.Y, -1, 1));
+	if (ActiveEdgeScrollDirection == Clamped)
+	{
+		return;
+	}
+	ActiveEdgeScrollDirection = Clamped;
+	if (!PlayerController)
+	{
+		return;
+	}
+	const URTSInputPanelSettings* Settings = GetDefault<URTSInputPanelSettings>();
+	if (!Settings || !Settings->bEnableStrategyMouseCursor)
+	{
+		return;
+	}
+	if (Clamped != FIntPoint::ZeroValue)
+	{
+		ClearSelectableHoverPreview(false);
+		if (StrategyCursors && StrategyCursors->SetEdgeScrollDirection(Clamped))
+		{
+			PlayerController->CurrentMouseCursor = EMouseCursor::Custom;
+		}
+		else
+		{
+			PlayerController->CurrentMouseCursor = (Clamped.X != 0 && Clamped.Y != 0)
+				? ((Clamped.X * Clamped.Y > 0) ? EMouseCursor::ResizeSouthEast : EMouseCursor::ResizeSouthWest)
+				: (Clamped.X != 0 ? EMouseCursor::ResizeLeftRight : EMouseCursor::ResizeUpDown);
+		}
+		return;
+	}
+	if (StrategyCursors)
+	{
+		StrategyCursors->SetEdgeScrollDirection(FIntPoint::ZeroValue);
+	}
+	FVector2D CurrentMouse = FVector2D::ZeroVector;
+	if (PlayerController->GetMousePosition(CurrentMouse.X, CurrentMouse.Y))
+	{
+		if (bIsTargeting && !bIsHashGridSelecting)
+		{
+			UpdateTargetingHoverCursor(CurrentMouse);
+		}
+		else if (!bIsTargeting)
+		{
+			UpdateSelectableHoverPreview(CurrentMouse);
+		}
+		else
+		{
+			PlayerController->CurrentMouseCursor = EMouseCursor::Crosshairs;
+		}
+	}
+	else
+	{
+		PlayerController->CurrentMouseCursor = bIsTargeting ? EMouseCursor::Crosshairs : EMouseCursor::Default;
 	}
 }
 
@@ -1598,6 +1687,11 @@ void URTSSelector::UpdateSelectableHoverPreview(
 	const FVector2D& ScreenPosition)
 {
 	const URTSInputPanelSettings* Settings = GetDefault<URTSInputPanelSettings>();
+	if (ActiveEdgeScrollDirection != FIntPoint::ZeroValue)
+	{
+		ClearSelectableHoverPreview(false);
+		return;
+	}
 	if (!Settings
 		|| (!Settings->bEnableSelectableHoverPreview
 			&& !Settings->bEnableStrategyMouseCursor)
@@ -1612,17 +1706,22 @@ void URTSSelector::UpdateSelectableHoverPreview(
 	AActor* HoveredActor = nullptr;
 	FEntityHandle HoveredEntity;
 	FVector HoveredWorldLocation = FVector::ZeroVector;
-	const bool bHasSelectable =
-		ARTSHUD::ResolveSingleSelectableAtScreenPosition(
+	const ERTSPointerHoverRelation Relation =
+		ARTSHUD::ResolvePointerHoverTarget(
 			PlayerController,
 			ScreenPosition,
 			HoveredActor,
 			HoveredEntity,
 			HoveredWorldLocation);
 	(void)HoveredWorldLocation;
-	URTSSelectable* HoveredSelectable = HoveredActor
+	const bool bHasSelectable = Relation == ERTSPointerHoverRelation::Friendly;
+	URTSSelectable* HoveredSelectable = (bHasSelectable && HoveredActor)
 		? HoveredActor->FindComponentByClass<URTSSelectable>()
 		: nullptr;
+	if (!bHasSelectable)
+	{
+		HoveredEntity.Reset();
+	}
 
 	const bool bSameActor =
 		HoveredActorSelectable.Get() == HoveredSelectable;
@@ -1663,9 +1762,68 @@ void URTSSelector::UpdateSelectableHoverPreview(
 	}
 
 	bCursorOverSelectable = bHasSelectable;
-	PlayerController->CurrentMouseCursor = bHasSelectable
-		? EMouseCursor::GrabHand
-		: EMouseCursor::Default;
+	switch (Relation)
+	{
+	case ERTSPointerHoverRelation::Friendly:
+		PlayerController->CurrentMouseCursor = EMouseCursor::Hand;
+		break;
+	case ERTSPointerHoverRelation::Neutral:
+		PlayerController->CurrentMouseCursor = EMouseCursor::GrabHand;
+		break;
+	case ERTSPointerHoverRelation::Enemy:
+		PlayerController->CurrentMouseCursor = EMouseCursor::CardinalCross;
+		break;
+	case ERTSPointerHoverRelation::Unselectable:
+		PlayerController->CurrentMouseCursor = EMouseCursor::SlashedCircle;
+		break;
+	default:
+		PlayerController->CurrentMouseCursor = EMouseCursor::Default;
+		break;
+	}
+}
+
+void URTSSelector::UpdateTargetingHoverCursor(
+	const FVector2D& ScreenPosition)
+{
+	ClearSelectableHoverPreview(false);
+	if (ActiveEdgeScrollDirection != FIntPoint::ZeroValue)
+	{
+		return;
+	}
+	const URTSInputPanelSettings* Settings = GetDefault<URTSInputPanelSettings>();
+	if (!Settings || !Settings->bEnableStrategyMouseCursor || !PlayerController)
+	{
+		return;
+	}
+	AActor* HoveredActor = nullptr;
+	FEntityHandle HoveredEntity;
+	FVector HoveredWorldLocation = FVector::ZeroVector;
+	const ERTSPointerHoverRelation Relation =
+		ARTSHUD::ResolvePointerHoverTarget(
+			PlayerController,
+			ScreenPosition,
+			HoveredActor,
+			HoveredEntity,
+			HoveredWorldLocation);
+	(void)HoveredActor;
+	(void)HoveredEntity;
+	(void)HoveredWorldLocation;
+	const bool bIsAttackOrder = PendingCommandTag.GetTagName() == FName(TEXT("RTS.Command.Attack"));
+	switch (Relation)
+	{
+	case ERTSPointerHoverRelation::Enemy:
+		PlayerController->CurrentMouseCursor = EMouseCursor::GrabHandClosed;
+		break;
+	case ERTSPointerHoverRelation::Friendly:
+		PlayerController->CurrentMouseCursor = bIsAttackOrder ? EMouseCursor::Crosshairs : EMouseCursor::EyeDropper;
+		break;
+	case ERTSPointerHoverRelation::Unselectable:
+		PlayerController->CurrentMouseCursor = EMouseCursor::SlashedCircle;
+		break;
+	default:
+		PlayerController->CurrentMouseCursor = EMouseCursor::Crosshairs;
+		break;
+	}
 }
 
 void URTSSelector::BeginTargeting(FGameplayTag CommandTag)
@@ -1855,7 +2013,10 @@ bool URTSSelector::ResolveSmartCommandHit(FHitResult& OutHit,  FEntityHandle& Ou
 		        const int32 PlayerTeam = Selection ? Selection->GetPlayerTeamIndex() : INDEX_NONE;
 		        bOutHostileUnitTarget = Team && PlayerTeam != INDEX_NONE
 		            && Team->index != INDEX_NONE && Team->index != PlayerTeam;
-		        if (bAcceptAnyUnit || bOutHostileUnitTarget)
+		        // Allow right-click smart-target handlers (e.g. resume building site, load transport)
+		        // to receive non-hostile entity hits when a listener is bound.
+		        if (bAcceptAnyUnit || bOutHostileUnitTarget ||
+		            (!bIsTargeting && URTSSelectionSubsystem::OnHandleMassTargetCommand().IsBound()))
 		        { OutEntityTarget =
 			 Result.Entity;
 		OutHit.bBlockingHit = true ;
@@ -1870,7 +2031,8 @@ bool URTSSelector::ResolveSmartCommandHit(FHitResult& OutHit,  FEntityHandle& Ou
 		return false;
 	
 
-	constexpr float SmartCommandTraceDistance = 1000000.0f;
+	const URTSInputPanelSettings* TraceSettings = GetDefault<URTSInputPanelSettings>();
+	const float SmartCommandTraceDistance = TraceSettings ? TraceSettings->SmartCommandTraceDistance : 1000000.0f;
 	const FVector RayEnd = RayOrigin + RayDirection * SmartCommandTraceDistance;
 	FCollisionQueryParams QueryParams(SCENE_QUERY_STAT(RTSSmartCommand), true);
 	QueryParams.bReturnPhysicalMaterial = false;
@@ -1944,9 +2106,27 @@ void URTSSelector::OnIssueCommand(const FInputActionValue& Value)
 			            ? LocalPlayer->GetSubsystem<URTSSelectionSubsystem>() : nullptr;
 			        if (SelectionSubsystem )
 			{
-				
+				// Let domain smart-target handlers consume right-clicks on friendly/neutral entities
+				// (e.g. enter transport, resume construction site) before falling back to Move/Attack.
+				bool bConsumed = false;
+				if (CommandEntityTarget.IsSet())
+				{
+					const auto Tag = FGameplayTag::RequestGameplayTag(bHostileUnitTarget
+						? FName(TEXT("RTS.Command.Attack")) : FName(TEXT("RTS.Command.Move")), false);
+					FRTSSelectionView View = SelectionSubsystem->GetSelectionView();
+					View.bQueueCommand = IsCommandQueueModifierDown();
+					URTSSelectionSubsystem::OnHandleMassTargetCommand().Broadcast(
+						SelectionSubsystem, Tag, CommandEntityTarget, View, bConsumed);
+				}
+				if (bConsumed)
+				{
+					ShowGroundCommandFeedback(CommandHit.Location, false, CommandHit.ImpactNormal, true);
+					CancelTargeting();
+					return;
+				}
 				if (bHostileUnitTarget &&  CommandEntityTarget.IsSet())
 								{
+									ShowGroundCommandFeedback(CommandHit.Location, true, CommandHit.ImpactNormal, true);
 									SelectionSubsystem->IssueCommandWithEntityTarget(FGameplayTag::RequestGameplayTag(FName("RTS.Command.Attack"), false), CommandEntityTarget);
 								}
 								else 
@@ -2033,7 +2213,11 @@ bool URTSSelector::IssuePendingTargetingCommand(const FHitResult& Hit)
 
 	
 		 if (Target.IsSet( )
-		         ) Selection->ExecuteCommand (TargetingCommandDefinition, nullptr , Target);
+		         )
+		 {
+		     ShowGroundCommandFeedback(ResolvedHit.Location, bHostile, ResolvedHit.ImpactNormal, true);
+		     Selection->ExecuteCommand (TargetingCommandDefinition, nullptr , Target);
+		 }
 					 else Selection->ExecuteCommand (TargetingCommandDefinition, & ResolvedHit.Location , FEntityHandle() );
 	return true;
 }
@@ -2098,20 +2282,203 @@ UMaterialInterface* URTSSelector::ResolveCommandFeedbackMaterial() const
 
 void URTSSelector::ShowGroundCommandFeedback(
 	const FVector& Location,
-	const bool bAttackGround)
+	const bool bAttackGround,
+	const FVector& SurfaceNormal,
+	const bool bTargetLockFlash)
 {
 	const URTSInputPanelSettings* Settings = GetDefault<URTSInputPanelSettings>();
-		if (!Settings->bEnableMoveCommandFeedback) return;
-		FFxConfig Feedback;
-		Feedback.bLockstepNetworked = false;
-		Feedback.SubType_Index = -1;
-		Feedback.SoftNiagaraAsset = TSoftObjectPtr<UNiagaraSystem>(FSoftObjectPath(
-			bAttackGround
-				? TEXT("/Game/Unit/Shared/FX/Command/NS_CommandFeedback_Attack_RTS.NS_CommandFeedback_Attack_RTS")
-				: TEXT("/Game/Unit/Shared/FX/Command/NS_CommandFeedback_Move_RTS.NS_CommandFeedback_Move_RTS")));
-		Feedback.Transform.SetScale3D(FVector3f(32.0f / 93.657608f));
-		Feedback.LifeSpan = 0.75f;
-		UMassBattleFuncLib::SpawnBatchedFx(this, Feedback, Location);
+	UWorld* World = GetWorld();
+	if (!Settings || !Settings->bEnableMoveCommandFeedback || !World)
+	{
+		return;
+	}
+
+	UStaticMesh* Mesh = Settings->CommandFeedbackMesh.LoadSynchronous();
+	UMaterialInterface* Material = bAttackGround
+		? Settings->CommandFeedbackAttackMaterial.LoadSynchronous()
+		: Settings->CommandFeedbackMoveMaterial.LoadSynchronous();
+	if (!Mesh || !Material)
+	{
+		return;
+	}
+
+	const int32 PoolSize = FMath::Clamp(Settings->MaxMoveCommandFeedbackPulses, 1, 16);
+	if (!IsValid(CommandFeedbackPoolActor))
+	{
+		FActorSpawnParameters SpawnParams;
+		SpawnParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+		SpawnParams.ObjectFlags |= RF_Transient;
+		CommandFeedbackPoolActor = World->SpawnActor<AActor>(AActor::StaticClass(), FTransform::Identity, SpawnParams);
+		if (!IsValid(CommandFeedbackPoolActor))
+		{
+			return;
+		}
+		USceneComponent* Root = NewObject<USceneComponent>(CommandFeedbackPoolActor, TEXT("CommandFeedbackPoolRoot"));
+		CommandFeedbackPoolActor->SetRootComponent(Root);
+		Root->RegisterComponent();
+		CommandFeedbackPool.Reset();
+		CommandFeedbackPoolCursor = 0;
+	}
+
+	while (CommandFeedbackPool.Num() < PoolSize)
+	{
+		const int32 SlotIdx = CommandFeedbackPool.Num();
+		UStaticMeshComponent* Comp = NewObject<UStaticMeshComponent>(
+			CommandFeedbackPoolActor,
+			*FString::Printf(TEXT("CommandFeedbackMesh_%d"), SlotIdx));
+		Comp->SetMobility(EComponentMobility::Movable);
+		Comp->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		Comp->SetGenerateOverlapEvents(false);
+		Comp->SetCastShadow(false);
+		Comp->bReceivesDecals = false;
+		Comp->SetCanEverAffectNavigation(false);
+		Comp->SetStaticMesh(Mesh);
+		Comp->SetVisibility(false, false);
+		Comp->PrimaryComponentTick.bCanEverTick = false;
+		Comp->SetupAttachment(CommandFeedbackPoolActor->GetRootComponent());
+		Comp->RegisterComponent();
+		FCommandFeedbackPoolSlot NewSlot;
+		NewSlot.MeshComp = Comp;
+		CommandFeedbackPool.Add(NewSlot);
+	}
+
+	// 若未传入有效法线，或目标锁定双闪需要贴合单位脚下地面，垂直探测一次。
+	FVector AnchorLocation = Location;
+	FVector SafeNormal = SurfaceNormal.GetSafeNormal();
+	if (bTargetLockFlash || SafeNormal.IsNearlyZero() || SafeNormal.Equals(FVector::UpVector, 0.001f))
+	{
+		FHitResult GroundHit;
+		FCollisionQueryParams QueryParams(SCENE_QUERY_STAT(RTSCommandFeedbackGround), false);
+		if (AActor* Owner = GetOwner()) QueryParams.AddIgnoredActor(Owner);
+		if (World->LineTraceSingleByChannel(
+			GroundHit,
+			Location + FVector(0.0f, 0.0f, 512.0f),
+			Location - FVector(0.0f, 0.0f, 512.0f),
+			ECC_Visibility,
+			QueryParams))
+		{
+			SafeNormal = GroundHit.ImpactNormal.GetSafeNormal();
+			if (bTargetLockFlash)
+			{
+				AnchorLocation = GroundHit.ImpactPoint;
+			}
+		}
+	}
+	if (SafeNormal.IsNearlyZero()) SafeNormal = FVector::UpVector;
+
+	FCommandFeedbackPoolSlot& Slot = CommandFeedbackPool[CommandFeedbackPoolCursor % CommandFeedbackPool.Num()];
+	CommandFeedbackPoolCursor = (CommandFeedbackPoolCursor + 1) % CommandFeedbackPool.Num();
+
+	if (!IsValid(Slot.MeshComp))
+	{
+		return;
+	}
+
+	const double Now = World->GetRealTimeSeconds();
+	const float BaseScale = FMath::Clamp(Settings->CommandFeedbackMeshScale, 0.1f, 5.0f);
+	const float StartScale = bTargetLockFlash ? BaseScale * 1.18f : BaseScale;
+	Slot.MeshComp->SetStaticMesh(Mesh);
+	Slot.MeshComp->SetMaterial(0, Material);
+	Slot.MeshComp->SetWorldLocationAndRotation(
+		AnchorLocation + SafeNormal * (bTargetLockFlash ? 11.0f : 8.0f),
+		FRotationMatrix::MakeFromZ(SafeNormal).ToQuat());
+	Slot.MeshComp->SetWorldScale3D(FVector(StartScale));
+	Slot.MeshComp->SetVisibility(true, false);
+
+	Slot.StartTime = Now;
+	Slot.Duration = bTargetLockFlash ? 0.15f : FMath::Max(0.15f, Settings->MoveCommandFeedbackDuration);
+	Slot.StartScale = StartScale;
+	Slot.RemainingPulses = bTargetLockFlash ? 1 : 0;
+	Slot.PulseGap = 0.045f;
+	Slot.bTargetLockFlash = bTargetLockFlash;
+	Slot.bActive = true;
+
+	if (bTargetLockFlash)
+	{
+		LastTargetLockFlashTime = Now;
+		LastTargetLockFlashLocation = Location;
+	}
+
+	SetComponentTickEnabled(true);
+}
+
+void URTSSelector::TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction)
+{
+	Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
+	UpdateCommandFeedbackPool();
+}
+
+void URTSSelector::UpdateCommandFeedbackPool()
+{
+	UWorld* World = GetWorld();
+	if (!World || CommandFeedbackPool.IsEmpty())
+	{
+		SetComponentTickEnabled(false);
+		return;
+	}
+
+	const double Now = World->GetRealTimeSeconds();
+	bool bAnyActive = false;
+	for (FCommandFeedbackPoolSlot& Slot : CommandFeedbackPool)
+	{
+		if (!Slot.bActive) continue;
+		if (!IsValid(Slot.MeshComp))
+		{
+			Slot.bActive = false;
+			continue;
+		}
+
+		const float Elapsed = static_cast<float>(Now - Slot.StartTime);
+		if (Elapsed < 0.0f)
+		{
+			// Brief dark gap between SC2-style target lock confirmation flashes.
+			Slot.MeshComp->SetVisibility(false, false);
+			bAnyActive = true;
+			continue;
+		}
+		if (Elapsed >= Slot.Duration)
+		{
+			if (Slot.RemainingPulses > 0)
+			{
+				--Slot.RemainingPulses;
+				Slot.StartTime = Now + Slot.PulseGap;
+				Slot.MeshComp->SetVisibility(false, false);
+				bAnyActive = true;
+				continue;
+			}
+			Slot.MeshComp->SetVisibility(false, false);
+			Slot.bActive = false;
+			continue;
+		}
+
+		const float T = FMath::Clamp(Elapsed / Slot.Duration, 0.0f, 1.0f);
+		const float EaseOut = 1.0f - FMath::Pow(1.0f - T, 3.0f);
+		const float EndScaleFactor = Slot.bTargetLockFlash ? 0.62f : 0.12f;
+		const float CurrentScale = Slot.StartScale * FMath::Lerp(1.0f, EndScaleFactor, EaseOut);
+		if (!Slot.MeshComp->IsVisible())
+		{
+			Slot.MeshComp->SetVisibility(true, false);
+		}
+		Slot.MeshComp->SetWorldScale3D(FVector(CurrentScale));
+		bAnyActive = true;
+	}
+
+	if (!bAnyActive)
+	{
+		SetComponentTickEnabled(false);
+	}
+}
+
+void URTSSelector::DestroyCommandFeedbackPool()
+{
+	CommandFeedbackPool.Reset();
+	CommandFeedbackPoolCursor = 0;
+	if (IsValid(CommandFeedbackPoolActor))
+	{
+		CommandFeedbackPoolActor->Destroy();
+		CommandFeedbackPoolActor = nullptr;
+	}
+	SetComponentTickEnabled(false);
 }
 
 void URTSSelector::ClearMoveCommandFeedback()
@@ -2153,7 +2520,8 @@ TArray<FVector> URTSSelector::BuildGroundConformingRing(
 		QueryParams.AddIgnoredActor(Owner);
 	}
 
-	constexpr float TraceHalfHeight = 4096.0f;
+	const URTSInputPanelSettings* Settings = GetDefault<URTSInputPanelSettings>();
+	const float TraceHalfHeight = Settings ? Settings->CommandFeedbackTraceHalfHeight : 4096.0f;
 	for (int32 SegmentIndex = 0;
 		SegmentIndex <= SafeSegments;
 		++SegmentIndex)
@@ -2240,7 +2608,20 @@ void URTSSelector::HandleCommandFeedbackIssued(
 		const URTSInputPanelSettings* Settings = GetDefault<URTSInputPanelSettings>();
 		const bool bAttackGround = CommandTag.MatchesTag(
 			FGameplayTag::RequestGameplayTag(FName(TEXT("RTS.Command.Attack")), false));
-		ShowGroundCommandFeedback(WorldLocation, bAttackGround);
+		bool bSkipDuplicateTargetPulse = false;
+		if (UWorld* World = GetWorld(); World && LastTargetLockFlashTime >= 0.0)
+		{
+			const double ElapsedSinceLock = World->GetRealTimeSeconds() - LastTargetLockFlashTime;
+			if (ElapsedSinceLock >= 0.0 && ElapsedSinceLock < 0.12
+				&& FVector::DistSquared2D(WorldLocation, LastTargetLockFlashLocation) < 256.0 * 256.0)
+			{
+				bSkipDuplicateTargetPulse = true;
+			}
+		}
+		if (!bSkipDuplicateTargetPulse)
+		{
+			ShowGroundCommandFeedback(WorldLocation, bAttackGround);
+		}
 		if (!bQueue)
 		{
 			ClearSelectedPathPreview();
@@ -3317,7 +3698,15 @@ bool URTSSelector::BeginCommandTargeting(URTSCommandButton* Command  )
 	        bIsTargeting = true;
 	        PendingCommandTag = Command->CommandTag;
 	        PendingTargetType = Command->TargetType ;
-	        if (PlayerController ) PlayerController->CurrentMouseCursor = EMouseCursor::Crosshairs ;
+	        if (PlayerController)
+	        {
+	            PlayerController->CurrentMouseCursor = EMouseCursor::Crosshairs;
+	            FVector2D CurrentMouse = FVector2D::ZeroVector;
+	            if (PlayerController->GetMousePosition(CurrentMouse.X, CurrentMouse.Y))
+	            {
+	                UpdateTargetingHoverCursor(CurrentMouse);
+	            }
+	        }
 	
 	 } TargetingCommandDefinition = Command;
 	Command->CommandSelection->RequestCommandRefresh();

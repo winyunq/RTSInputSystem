@@ -15,6 +15,9 @@
  * Execute → TargetLoadoutId → 按配置进入子面板
  *        └→ TargetGrid → 发送面板导航请求
  * ```
+ * @par Example / 用例
+ * 在命令卡配置中为按钮填写 SubMenuLoadoutId 或 TargetGrid，点击后自动切换到对应子命令卡（如“建造防御”/“建造生产”），并支持自动生成返回按钮。
+ * @ProductDocument
  */
 UCLASS()
 class RTSINPUTSYSTEM_API URTSCmd_SubMenu : public URTSBuiltinCommandButton

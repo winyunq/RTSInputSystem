@@ -240,12 +240,16 @@ public:
 
 	
 	
+	/** 通知选择器当前边缘滚屏方向（X,Y ∈ {-1,0,1}）；(0,0) 表示停止滚屏并恢复常规光标。 */
+	void SetEdgeScrollDirection(const FIntPoint& ScreenDir);
+
 	void BeginHashGridSelectionForContext(FGameplayTag CommandTag, FVector2D FootprintCells, float CellSize, UMassBattleAgentConfigDataAsset* PreviewUnit, URTSCommandButton* Command);
 
 	
 protected:
 	virtual void BeginPlay() override;
 	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
+	virtual void TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction) override;
 	virtual void SetupPlayerInputComponent(UInputComponent* PlayerInputComponent);
 
 private:
@@ -296,6 +300,23 @@ private:
 		bool bAttackMove = false;
 	};
 	TMap<FIntPoint, FBuildPlacementGuidanceSample> BuildPlacementGuidanceSampleCache;
+	struct FCommandFeedbackPoolSlot
+	{
+		TObjectPtr<class UStaticMeshComponent> MeshComp = nullptr;
+		double StartTime = -1.0;
+		float Duration = 0.65f;
+		float StartScale = 0.90f;
+		int32 RemainingPulses = 0;
+		float PulseGap = 0.045f;
+		bool bTargetLockFlash = false;
+		bool bActive = false;
+	};
+	double LastTargetLockFlashTime = -1.0;
+	FVector LastTargetLockFlashLocation = FVector::ZeroVector;
+	UPROPERTY(Transient)
+	TObjectPtr<AActor> CommandFeedbackPoolActor = nullptr;
+	TArray<FCommandFeedbackPoolSlot> CommandFeedbackPool;
+	int32 CommandFeedbackPoolCursor = 0;
 	TArray<uint32> MoveCommandFeedbackBatchIds;
 	TArray<FSelectedTaskRoute> SelectedTaskRoutes;
 	uint32 MoveCommandFeedbackSequence = 0;
@@ -313,11 +334,13 @@ private:
 	bool bHoverVisualApplied = false;
 	bool bHasProcessedPointerPixel = false;
 	FIntPoint LastProcessedPointerPixel = FIntPoint::ZeroValue;
+	FIntPoint ActiveEdgeScrollDirection = FIntPoint::ZeroValue;
 	int32 LastRecalledControlGroupIndex = INDEX_NONE;
 	double LastControlGroupRecallTime = -1.0;
 	FDelegateHandle CommandFeedbackDelegateHandle;
 	FDelegateHandle ViewportWidgetAddedDelegateHandle;
 	TSharedPtr<IInputProcessor> SelectionInputProcessor;
+	TSharedPtr<class FRTSStrategyCursorSet> StrategyCursors;
 
 	void BindInputActions();
 	void BindInputMappingContext();
@@ -328,6 +351,7 @@ private:
 	void InstallStrategyMouseCursors();
 	void RestoreStrategyMouseCursors();
 	void UpdateSelectableHoverPreview(const FVector2D& ScreenPosition);
+	void UpdateTargetingHoverCursor(const FVector2D& ScreenPosition);
 	void ClearSelectableHoverPreview(bool bRestoreDefaultCursor);
 	void EnsureSelectionFxRenderer();
 	void RegisterControlGroupHotkeys();
@@ -400,7 +424,9 @@ private:
 	 */
 	bool IssuePendingTargetingCommand(const FHitResult& Hit);
 	bool ResolveSmartCommandHit(FHitResult& OutHit, FEntityHandle& OutEntityTarget, bool& bOutHostileUnitTarget) const;
-	void ShowGroundCommandFeedback(const FVector& Location, bool bAttackGround);
+	void ShowGroundCommandFeedback(const FVector& Location, bool bAttackGround, const FVector& SurfaceNormal = FVector::UpVector, bool bTargetLockFlash = false);
+	void UpdateCommandFeedbackPool();
+	void DestroyCommandFeedbackPool();
 	void ClearMoveCommandFeedback();
 	TArray<FVector> BuildGroundConformingRing(
 		const FVector& Center,

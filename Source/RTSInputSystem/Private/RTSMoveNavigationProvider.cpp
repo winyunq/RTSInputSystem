@@ -94,12 +94,10 @@ bool FRTSMoveNavigationProviderRegistry::BuildBatches(
 				NavigationScale);
 	}
 
-	// Generic RTSInput operation keeps MassBattle's stock Individual contract
-	// when a project has not registered a navigation provider.
 	FRTSMoveNavigationBatch& Batch = OutBatches.AddDefaulted_GetRef();
 	Batch.Entities = Entities;
 	Batch.Goal = RequestedGoal;
-	Batch.Navigation.Mode = ENavMode::Individual;
+	Batch.Navigation.Mode = ENavMode::Direct;
 	return true;
 }
 

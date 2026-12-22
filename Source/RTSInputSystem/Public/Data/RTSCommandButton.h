@@ -50,7 +50,12 @@ public:
 	UPROPERTY(Transient)
 	TWeakObjectPtr<UObject> CommandContext;
 
-	/** A running instance of this button replaces weapons/armor with research progress. */
+	/**
+	 * A running instance of this button replaces weapons/armor with research progress.
+	 * NOTE: Keep base URTSCommandButton domain-agnostic for RTS HUD uniformity.
+	 * Research-specific recipe fields (TargetTechnologyId, cost override, duration)
+	 * belong on subclass URTSTechnologyResearchButton in RTSTechnologySystem.
+	 */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Command")
 	bool bIsResearch = false;
 
@@ -216,4 +221,7 @@ public:
 	virtual void Execute(const FVector& Target);
 
     TDelegate<void(FEntityHandle)> OnExecuteTarget;
+
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Command")
+    bool bRepeatWhileHeld = false;
 };

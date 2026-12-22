@@ -122,13 +122,13 @@ void URTSControlGroupButton::ApplyControlGroupView(const FRTSControlGroupView& G
 
 	if (GroupNumberText)
 	{
-		GroupNumberText->SetText(FText::AsNumber(ControlGroupIndex));
+		GroupNumberText->SetVisibility(ESlateVisibility::Collapsed);
 	}
 	if (GroupCountText)
 	{
 		GroupCountText->SetText(GroupView.bAssigned
-			? FText::Format(FText::FromString(TEXT("×{0}")), FText::AsNumber(GroupView.UnitCount))
-			: FText::FromString(TEXT("—")));
+			? FText::AsNumber(GroupView.UnitCount)
+			: FText::GetEmpty());
 	}
 	if (GroupIcon)
 	{
@@ -137,10 +137,9 @@ void URTSControlGroupButton::ApplyControlGroupView(const FRTSControlGroupView& G
 	}
 	if (DefaultLabel)
 	{
-		DefaultLabel->SetText(FText::Format(
-			FText::FromString(TEXT("{0}\n{1}")),
-			FText::AsNumber(ControlGroupIndex),
-			GroupView.bAssigned ? FText::AsNumber(GroupView.UnitCount) : FText::FromString(TEXT("—"))));
+		DefaultLabel->SetText(GroupView.bAssigned
+			? FText::AsNumber(GroupView.UnitCount)
+			: FText::GetEmpty());
 	}
 
 	OnControlGroupStateChanged.Broadcast(CurrentGroupView);
@@ -148,10 +147,7 @@ void URTSControlGroupButton::ApplyControlGroupView(const FRTSControlGroupView& G
 
 FText URTSControlGroupButton::BuildTooltip(const FRTSControlGroupView& GroupView) const
 {
-	FString Tooltip = FString::Printf(
-		TEXT("编队 %d%s\n左键：选择  双击：居中\nCtrl：覆盖  Shift：增删  Alt：抢占"),
-		ControlGroupIndex,
-		GroupView.bAssigned ? *FString::Printf(TEXT(" · %d 单位"), GroupView.UnitCount) : TEXT(" · 未设置"));
+	FString Tooltip = NSLOCTEXT("RTSInputSystem", "ControlGroupTooltipHint", "左键：选择  双击：居中\nCtrl：覆盖  Shift：增删  Alt：抢占").ToString();
 
 	if (GroupView.bAssigned && !GroupView.Composition.IsEmpty())
 	{
@@ -163,7 +159,7 @@ FText URTSControlGroupButton::BuildTooltip(const FRTSControlGroupView& GroupView
 			{
 				Tooltip += TEXT("  ·  ");
 			}
-			Tooltip += FString::Printf(TEXT("%s ×%d"), *Entry.UnitType.Name, Entry.Count);
+			Tooltip += FString::Printf(TEXT("%s %d"), *Entry.UnitType.Name, Entry.Count);
 		}
 	}
 	return FText::FromString(Tooltip);
@@ -238,7 +234,8 @@ bool FRTSControlGroupFeedbackTest::RunTest(const FString& Parameters)
 	View.RepresentativeUnit.Icon = NewObject<UTexture2D>();
 	Button->ApplyControlGroupView(View);
 	TestEqual(TEXT("Texture resolution does not resize a formation icon"), FVector2D(Icon->GetBrush().ImageSize), FVector2D(64, 64));
-	TestEqual(TEXT("Assigned group shows its number"), Number->GetText().ToString(), FString::FromInt(View.GroupIndex));
+	TestEqual(TEXT("Assigned group hides the group number"), Number->GetVisibility(), ESlateVisibility::Collapsed);
+	TestEqual(TEXT("Assigned group shows its unit count"), Count->GetText().ToString(), FString::FromInt(View.UnitCount));
 	TestEqual(TEXT("Inactive group hides the state frame"), Frame->GetVisibility(), ESlateVisibility::Collapsed);
 	const FLinearColor Background = Button->GetBackgroundColor();
 	View.bActive = true;

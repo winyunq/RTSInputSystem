@@ -26,6 +26,10 @@ class RTSINPUTSYSTEM_API URTSCommandProgressProvider : public UInterface
  * 来源 ID → GetCommandProgressItems → 计时实例
  * GetCommandProgressTimeSeconds → 当前时刻 → 进度计算
  * ```
+ * @par Example / 用例
+ * 二次开发项目在生产/建造/研究控制器组件上实现此接口，返回当前排队与进行中的 FRTSTimedCommandInstance 数组，
+ * HUD 的 RTSUnitPanelWidget 与 URTSResearchSlotWidget 会自动复用同一套命令按钮与进度条显示，无需另写 UI 逻辑。
+ * @ProductDocument
  */
 class RTSINPUTSYSTEM_API IRTSCommandProgressProvider
 {

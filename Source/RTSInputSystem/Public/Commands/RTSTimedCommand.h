@@ -33,6 +33,10 @@ enum class ERTSTimedCommandState : uint8
  * 状态 / 起止时间 / 冻结时间 + 当前时刻 → 进度 / 已用时长 / 剩余时长
  * 状态与结束边界 → 完成判断
  * ```
+ * @par Example / 用例
+ * 训练、建造、科技研发和国策均共用同一套 FRTSTimedCommandInstance 与 FRTSTimedCommandMath（Create / Activate / Queue / SetPaused），
+ * 通过 PayloadId 区分具体业务载荷，避免各系统重复实现进度与暂停计时。
+ * @ProductDocument
  */
 USTRUCT(BlueprintType)
 struct RTSINPUTSYSTEM_API FRTSTimedCommandInstance

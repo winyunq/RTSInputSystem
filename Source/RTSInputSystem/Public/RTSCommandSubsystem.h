@@ -230,4 +230,7 @@ private:
 	static bool IssueAttackTarget(UObject* WorldContext,
 		const TArray<FEntityHandle>& SelectedEntities, FEntityHandle TargetHandle,
 		const FRTSCommandTasksPrepared& TasksPrepared, bool bTargetBehaviorsCanInterrupt);
+
+    public:
+	TMulticastDelegate<void(const FEntityHandle&)> OnLocationOrderQueueIdle;
 };

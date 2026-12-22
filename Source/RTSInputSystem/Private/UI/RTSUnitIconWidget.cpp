@@ -22,43 +22,10 @@ namespace
 		return Data.GroupKey.IsEmpty() ? Data.Name : Data.GroupKey;
 	}
 
-	FString BuildUnitProductionLine(const FRTSUnitData& Data)
-	{
-		TArray<FString> Parts;
-		if (Data.bHasProductionCapacity)
-		{
-			Parts.Add(FString::Printf(TEXT("产能 %d/%d"),
-				Data.ProductionBusyLanes,
-				Data.ProductionTotalLanes));
-			if (Data.ProductionQueuedOrders > 0)
-			{
-				Parts.Add(FString::Printf(TEXT("等待 %d"), Data.ProductionQueuedOrders));
-			}
-		}
-		if (Data.bHasActivity)
-		{
-			FString Activity = Data.ActivityLabel.ToString();
-			if (Data.ActivityRemainingSeconds > 0.0f)
-			{
-				Activity += FString::Printf(TEXT(" %.1fs"), Data.ActivityRemainingSeconds);
-			}
-			if (Data.ActivityQueueCount > 1)
-			{
-				Activity += FString::Printf(TEXT(" 队列%d"), Data.ActivityQueueCount);
-			}
-			Parts.Add(MoveTemp(Activity));
-		}
-		return FString::Join(Parts, TEXT(" · "));
-	}
-
 	FString BuildUnitTooltipDescription(const FRTSUnitData& Data)
 	{
 		TArray<FString> Lines;
 
-		if (!Data.Role.IsEmpty())
-		{
-			Lines.Add(FString::Printf(TEXT("<RichText.Yellow>%s</>"), *Data.Role));
-		}
 		if (Data.Count > 1)
 		{
 			Lines.Add(FString::Printf(TEXT("数量: <RichText.Yellow>%d</>"), Data.Count));
@@ -75,10 +42,9 @@ namespace
 		{
 			Lines.Add(FString::Printf(TEXT("护盾: <RichText.Green>%.0f / %.0f</>"), Data.Shield, Data.MaxShield));
 		}
-		const FString ProductionLine = BuildUnitProductionLine(Data);
-		if (!ProductionLine.IsEmpty())
+		if (Data.bHasActivity && !Data.ActivityLabel.IsEmpty())
 		{
-			Lines.Add(FString::Printf(TEXT("<RichText.Yellow>%s</>"), *ProductionLine));
+			Lines.Add(FString::Printf(TEXT("<RichText.Yellow>%s</>"), *Data.ActivityLabel.ToString()));
 		}
 
 		return FString::Join(Lines, TEXT("<n/>"));

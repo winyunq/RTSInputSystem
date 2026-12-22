@@ -60,6 +60,10 @@ struct RTSINPUTSYSTEM_API FRTSRequirementNode
  * 条件节点 → UseRoot / ShowRoot
  * Append → 重映射节点索引 → 合并对应条件树
  * ```
+ * @par Example / 用例
+ * UseRoot 控制按钮是否可点击（不可用时置灰并把 FailureReason/DisplayText 显示在 Tooltip），
+ * ShowRoot 控制按钮是否出现在命令面板中（不满足时隐藏）。二次开发只需在 QueryCommandRequirementFact 中返回当前科技/状态事实。
+ * @ProductDocument
  */
 USTRUCT(BlueprintType)
 struct RTSINPUTSYSTEM_API FRTSCommandRequirements

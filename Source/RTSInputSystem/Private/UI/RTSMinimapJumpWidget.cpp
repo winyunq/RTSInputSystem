@@ -14,12 +14,16 @@
 #include "Misc/ConfigCacheIni.h"
 #include "Misc/Paths.h"
 #include "Engine/World.h"
+#include "TimerManager.h"
 
+/**
+ * @brief 构造小地图交互控件，由 RTSCamera::onMinimapFrustumUpdated 驱动按需重绘。
+ * @warning 严禁在此调用 ForceVolatile(true)，也严禁另起定时器轮询重绘。
+ */
 URTSMinimapJumpWidget::URTSMinimapJumpWidget(const FObjectInitializer& ObjectInitializer)
 	: Super(ObjectInitializer)
 {
 	SetVisibility(ESlateVisibility::Visible);
-	ForceVolatile(true);
 }
 
 TSharedRef<SWidget> URTSMinimapJumpWidget::RebuildWidget()
@@ -53,14 +57,18 @@ void URTSMinimapJumpWidget::InitializeJumpWidget()
 		PlayerController->bEnableMouseOverEvents = true;
 	}
 
-	LoadMapRegionBounds();
-
 	CachedJumpComponent = FindRTSCameraJumpComponent();
+	LoadMapRegionBounds();
 	BindRTSCameraFrustumUpdates();
 }
 
 void URTSMinimapJumpWidget::NativeDestruct()
 {
+	if (UWorld* World = GetWorld())
+	{
+		World->GetTimerManager().ClearTimer(AlertPingTimerHandle);
+	}
+	AlertPings.Reset();
 	if (URTSCamera* RTSCamera = Cast<URTSCamera>(CachedJumpComponent.Get()))
 	{
 		RTSCamera->onMinimapFrustumUpdated.RemoveAll(this);
@@ -69,53 +77,19 @@ void URTSMinimapJumpWidget::NativeDestruct()
 	Super::NativeDestruct();
 }
 
+/**
+ * @brief 从已绑定的 RTSCamera 复用权威地图边界，避免重复解析 MapRegion.ini。
+ * @warning 严禁在此处复制 RTSCamera::LoadMapRegionIni 的文件读取逻辑。
+ */
 void URTSMinimapJumpWidget::LoadMapRegionBounds()
 {
-	UWorld* World = GetWorld();
-	if (!World)
+	if (URTSCamera* RTSCamera = Cast<URTSCamera>(CachedJumpComponent.Get()))
 	{
-		// 缺省大小 65536
-		MapOrigin = FVector::ZeroVector;
-		MapExtents = FVector(32768.0f, 32768.0f, 1.0f);
-		return;
+		if (RTSCamera->getResolvedMovementBounds(MapOrigin, MapExtents))
+		{
+			return;
+		}
 	}
-
-	FString MapName = World->GetMapName();
-	MapName.RemoveFromStart(World->StreamingLevelsPrefix);
-	if (MapName.IsEmpty())
-	{
-		MapName = TEXT("Default");
-	}
-
-	FString IniPath = FPaths::ProjectConfigDir() / TEXT("MapRegion") / MapName / TEXT("MapRegion.ini");
-	if (!FPaths::FileExists(IniPath))
-	{
-		// 缺省大小 65536
-		MapOrigin = FVector::ZeroVector;
-		MapExtents = FVector(32768.0f, 32768.0f, 1.0f);
-		return;
-	}
-
-	FConfigFile IniFile;
-	IniFile.Read(IniPath);
-
-	float OriginX = 0.0f;
-	float OriginY = 0.0f;
-	float SizeX = 0.0f;
-	float SizeY = 0.0f;
-	if (!IniFile.GetFloat(TEXT("MapRegion"), TEXT("OriginX"), OriginX) ||
-		!IniFile.GetFloat(TEXT("MapRegion"), TEXT("OriginY"), OriginY) ||
-		!IniFile.GetFloat(TEXT("MapRegion"), TEXT("SizeX"), SizeX) ||
-		!IniFile.GetFloat(TEXT("MapRegion"), TEXT("SizeY"), SizeY))
-	{
-		// 缺省大小 65536
-		MapOrigin = FVector::ZeroVector;
-		MapExtents = FVector(32768.0f, 32768.0f, 1.0f);
-		return;
-	}
-
-	MapOrigin = FVector(OriginX + SizeX * 0.5f, OriginY + SizeY * 0.5f, 0.0f);
-	MapExtents = FVector(SizeX * 0.5f, SizeY * 0.5f, 1.0f);
 }
 
 void URTSMinimapJumpWidget::BindRTSCameraFrustumUpdates()
@@ -208,7 +182,94 @@ int32 URTSMinimapJumpWidget::NativePaint(
 		true,
 		FrustumLineThickness);
 
-	return FrustumLayerId;
+	int32 TopLayerId = FrustumLayerId;
+	if (UWorld* World = GetWorld(); World && !AlertPings.IsEmpty())
+	{
+		const double Now = World->GetTimeSeconds();
+		const float DrawScale = FMath::Max(AllottedGeometry.GetAccumulatedLayoutTransform().GetScale(), 0.01f);
+		constexpr int32 RingSegments = 28;
+		constexpr float LockPhaseEnd = 0.34f;
+		for (const FMinimapAlertPing& Ping : AlertPings)
+		{
+			const float Elapsed = static_cast<float>(Now - Ping.StartTime);
+			if (Elapsed < 0.0f || Elapsed >= Ping.Duration)
+			{
+				continue;
+			}
+			const float T = FMath::Clamp(Elapsed / Ping.Duration, 0.0f, 1.0f);
+			const float LockRadius = (Ping.LockDiameterPixels * 0.5f) / DrawScale;
+			const float StartRadius = (Ping.StartDiameterPixels * 0.5f) / DrawScale;
+			const FVector2D Center = ConvertWorldToWidgetLocal(FVector2D(Ping.WorldLocation), LocalSize);
+
+			float Radius = LockRadius;
+			float Alpha = Ping.Color.A;
+			if (T < LockPhaseEnd)
+			{
+				// Phase 1: Contract crisply from StartDiameter (default 96px) down to 64px lock ring.
+				const float P = T / LockPhaseEnd;
+				const float EaseOut = 1.0f - FMath::Pow(1.0f - P, 3.0f);
+				Radius = FMath::Lerp(StartRadius, LockRadius, EaseOut);
+				Alpha = Ping.Color.A * FMath::Lerp(0.30f, 1.0f, P);
+			}
+			else
+			{
+				// Phase 2: Subtle pulse around 64px diameter while fading out.
+				const float P = (T - LockPhaseEnd) / (1.0f - LockPhaseEnd);
+				const float Pulse = 1.0f + 0.12f * FMath::Sin(P * PI * 3.0f) * (1.0f - P);
+				Radius = LockRadius * Pulse;
+				Alpha = Ping.Color.A * (1.0f - P * P);
+			}
+
+			const FLinearColor RingColor(Ping.Color.R, Ping.Color.G, Ping.Color.B, Alpha);
+			TArray<FVector2D> RingPts;
+			RingPts.Reserve(RingSegments + 1);
+			for (int32 Seg = 0; Seg <= RingSegments; ++Seg)
+			{
+				const float Angle = (2.0f * PI * static_cast<float>(Seg)) / static_cast<float>(RingSegments);
+				RingPts.Add(Center + FVector2D(FMath::Cos(Angle) * Radius, FMath::Sin(Angle) * Radius));
+			}
+			FSlateDrawElement::MakeLines(
+				OutDrawElements, ++TopLayerId, AllottedGeometry.ToPaintGeometry(),
+				RingPts, ESlateDrawEffect::None, RingColor, true, 2.0f / DrawScale);
+
+			// Secondary crisp inner echo ring during lock pulse
+			if (T >= LockPhaseEnd)
+			{
+				const float EchoP = (T - LockPhaseEnd) / (1.0f - LockPhaseEnd);
+				const float EchoRadius = LockRadius * FMath::Lerp(0.45f, 1.0f, 1.0f - FMath::Pow(1.0f - EchoP, 2.0f));
+				const FLinearColor EchoColor(Ping.Color.R, Ping.Color.G, Ping.Color.B, Ping.Color.A * 0.48f * (1.0f - EchoP));
+				TArray<FVector2D> EchoPts;
+				EchoPts.Reserve(RingSegments + 1);
+				for (int32 Seg = 0; Seg <= RingSegments; ++Seg)
+				{
+					const float Angle = (2.0f * PI * static_cast<float>(Seg)) / static_cast<float>(RingSegments);
+					EchoPts.Add(Center + FVector2D(FMath::Cos(Angle) * EchoRadius, FMath::Sin(Angle) * EchoRadius));
+				}
+				FSlateDrawElement::MakeLines(
+					OutDrawElements, ++TopLayerId, AllottedGeometry.ToPaintGeometry(),
+					EchoPts, ESlateDrawEffect::None, EchoColor, true, 1.3f / DrawScale);
+			}
+
+			// Sharp center diamond at exact world coordinate
+			if (T < 0.85f)
+			{
+				const float DotAlpha = Ping.Color.A * (1.0f - T / 0.85f);
+				const float DotR = 4.0f / DrawScale;
+				const TArray<FVector2D> Diamond = {
+					Center + FVector2D(0.0f, -DotR),
+					Center + FVector2D(DotR, 0.0f),
+					Center + FVector2D(0.0f, DotR),
+					Center + FVector2D(-DotR, 0.0f),
+					Center + FVector2D(0.0f, -DotR)
+				};
+				FSlateDrawElement::MakeLines(
+					OutDrawElements, ++TopLayerId, AllottedGeometry.ToPaintGeometry(),
+					Diamond, ESlateDrawEffect::None, FLinearColor(Ping.Color.R, Ping.Color.G, Ping.Color.B, DotAlpha), true, 2.0f / DrawScale);
+			}
+		}
+	}
+
+	return TopLayerId;
 }
 
 FVector2D URTSMinimapJumpWidget::ConvertWorldToWidgetLocal(const FVector2D& WorldPos, const FVector2D& WidgetSize) const
@@ -453,6 +514,7 @@ FReply URTSMinimapJumpWidget::NativeOnMouseButtonDown(const FGeometry& InGeometr
 		{
 			TryIssueMoveCommand(WorldLocation);
 		}
+		PushAlertPing(WorldLocation, FLinearColor(0.32f, 0.88f, 0.52f, 0.90f), 0.85f, 48.0f, 68.0f);
 		// Consume RMB here so the global viewport command cannot issue a second
 		// command at the scene location hidden behind the minimap.
 		return FReply::Handled();
@@ -465,7 +527,91 @@ void URTSMinimapJumpWidget::ShowLocationMarker(const FVector& Location, const FL
 	MarkerLocation = Location;
 	MarkerColor = Color;
 	MarkerExpiresAt = GetWorld() ? GetWorld()->GetTimeSeconds() + 12.0 : 0.0;
-	InvalidateLayoutAndVolatility();
+	PushAlertPing(Location, Color, 1.25f, 64.0f, 96.0f);
+	Invalidate(EInvalidateWidgetReason::Paint);
+}
+
+void URTSMinimapJumpWidget::PushAlertPing(
+	const FVector& WorldLocation,
+	const FLinearColor& Color,
+	const float Duration,
+	const float LockDiameterPixels,
+	const float StartDiameterPixels)
+{
+	UWorld* World = GetWorld();
+	if (!World)
+	{
+		return;
+	}
+
+	const double Now = World->GetTimeSeconds();
+	const float SafeDuration = FMath::Clamp(Duration, 0.4f, 2.5f);
+	// Clamp diameters cleanly: default contracts from 96px down to 64px and pulses subtly.
+	const float SafeLockDiameter = FMath::Clamp(LockDiameterPixels, 16.0f, 128.0f);
+	const float SafeStartDiameter = FMath::Clamp(StartDiameterPixels, SafeLockDiameter, 160.0f);
+	const double DedupDistSq = FMath::Square(FMath::Max(MapExtents.X, MapExtents.Y) * 0.05);
+
+	for (FMinimapAlertPing& Existing : AlertPings)
+	{
+		if (Now - Existing.StartTime < 0.25
+			&& FVector::DistSquared2D(Existing.WorldLocation, WorldLocation) < DedupDistSq
+			&& FMath::Abs(Existing.Color.R - Color.R) < 0.25f
+			&& FMath::Abs(Existing.Color.G - Color.G) < 0.25f)
+		{
+			Existing.WorldLocation = WorldLocation;
+			Existing.Color = Color;
+			Existing.StartTime = Now;
+			Existing.Duration = SafeDuration;
+			Existing.LockDiameterPixels = SafeLockDiameter;
+			Existing.StartDiameterPixels = SafeStartDiameter;
+			Invalidate(EInvalidateWidgetReason::Paint);
+			return;
+		}
+	}
+
+	if (AlertPings.Num() >= MaxAlertPings)
+	{
+		AlertPings.RemoveAt(0);
+	}
+	FMinimapAlertPing Ping;
+	Ping.WorldLocation = WorldLocation;
+	Ping.Color = Color;
+	Ping.StartTime = Now;
+	Ping.Duration = SafeDuration;
+	Ping.LockDiameterPixels = SafeLockDiameter;
+	Ping.StartDiameterPixels = SafeStartDiameter;
+	AlertPings.Add(Ping);
+
+	if (!World->GetTimerManager().IsTimerActive(AlertPingTimerHandle))
+	{
+		World->GetTimerManager().SetTimer(
+			AlertPingTimerHandle,
+			this,
+			&URTSMinimapJumpWidget::TickAlertPings,
+			1.0f / 30.0f,
+			true);
+	}
+	Invalidate(EInvalidateWidgetReason::Paint);
+}
+
+void URTSMinimapJumpWidget::TickAlertPings()
+{
+	UWorld* World = GetWorld();
+	if (!World)
+	{
+		AlertPings.Reset();
+		return;
+	}
+	const double Now = World->GetTimeSeconds();
+	AlertPings.RemoveAll([Now](const FMinimapAlertPing& Ping)
+	{
+		return (Now - Ping.StartTime) >= Ping.Duration;
+	});
+	if (AlertPings.IsEmpty())
+	{
+		World->GetTimerManager().ClearTimer(AlertPingTimerHandle);
+	}
+	Invalidate(EInvalidateWidgetReason::Paint);
 }
 
 FReply URTSMinimapJumpWidget::NativeOnMouseButtonUp(const FGeometry& InGeometry, const FPointerEvent& InMouseEvent)

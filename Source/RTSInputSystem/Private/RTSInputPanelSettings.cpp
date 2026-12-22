@@ -1,4 +1,4 @@
-#include "rtsinputpanelsettings.h"
+#include "RTSInputPanelSettings.h"
 #include "Engine/Engine.h"
 #include "GameFramework/GameUserSettings.h"
 #include "UObject/StructOnScope.h"

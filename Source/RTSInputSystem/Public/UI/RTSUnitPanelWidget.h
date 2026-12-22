@@ -15,6 +15,7 @@ class URTSCommandButtonWidget;
 class URTSUnitIconWidget;
 class UProgressBar;
 class USizeBox;
+class USlider;
 class SBox;
 class SWidget;
 
@@ -38,7 +39,7 @@ public:
 	virtual void NativePreConstruct() override;
 	virtual void NativeConstruct() override;
 	virtual void NativeDestruct() override;
-	virtual void NativeTick(const FGeometry& MyGeometry, float InDeltaTime) override;
+
 
 
 	UFUNCTION()
@@ -46,6 +47,7 @@ public:
 protected:
 	virtual TSharedRef<SWidget> RebuildWidget() override;
 	virtual void ReleaseSlateResources(bool bReleaseChildren) override;
+	virtual FReply NativeOnMouseWheel(const FGeometry& InGeometry, const FPointerEvent& InMouseEvent) override;
 
 	/**
 	 * @brief 根据新的选区视图刷新单位面板。
@@ -139,14 +141,12 @@ protected:
 	UPROPERTY(meta = (BindWidget))
 	UPanelWidget* IconContainer;
 
-	UPROPERTY(meta = (BindWidgetOptional))
-	UProgressBar* ActiveProgress0;
 
-	UPROPERTY(meta = (BindWidgetOptional))
-	UProgressBar* ActiveProgress1;
+
+
 
 private:
-	FRTSTimedCommandInstance ActiveProgressItems[2];
+
 
 	void ApplySelectionPanelLayoutSettings();
 	void ApplyFixedPanelSlotLayout();
@@ -194,6 +194,14 @@ private:
 	void ShowEmptyContent();
 	void ShowSingleContent(const FRTSUnitData& Data);
 	void ShowGridContent(const FRTSSelectionView& View);
+
+	UFUNCTION()
+	void OnSelectionScrolled(float Value);
+
+	UPROPERTY(Transient)
+	TObjectPtr<USlider> SelectionScroll;
+
+	int32 FirstVisibleSelectionIndex = 0;
 	void ShowCommandProgressItems(const FRTSUnitData& OwnerData, FGuid ResolvedId = FGuid(), bool bCancelled = false);
 	void RefreshSingleUnitDetail(const FRTSUnitData& Data);
 	void RefreshSingleUnitHealth(const FRTSUnitData& Data);
@@ -201,4 +209,9 @@ private:
 	void RefreshSingleUnitActivity(const FRTSUnitData& Data);
 	void HideGridSlots();
 	UWidget* FindDescendantWidgetByName(UWidget* RootWidget, FName WidgetName) const;
+
+
+    FEntityHandle BehaviorDisplayEntity;
+	TArray<FSimpleDelegate> BehaviorDisplayUnbinds;
+	TMap<FName, UWidget*> BehaviorDisplayIcons;
 };

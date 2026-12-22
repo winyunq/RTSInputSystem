@@ -7,6 +7,18 @@
 #include "RTSHUD.generated.h"
 
 /**
+ * @brief 光标悬停目标与本地玩家的语义关系，用于驱动星际2风格指针反馈。
+ */
+enum class ERTSPointerHoverRelation : uint8
+{
+	None,
+	Friendly,
+	Neutral,
+	Enemy,
+	Unselectable
+};
+
+/**
  * @brief 处理 HUD 的框选显示和屏幕选区请求。
  * @details 记录框选开始与更新位置，并可按屏幕位置解析选择目标。
  *
@@ -36,6 +48,17 @@ public:
 	 * Actor and Mass hits are depth-arbitrated so a click can never return both.
 	 */
 	static bool ResolveSingleSelectableAtScreenPosition(
+		APlayerController* PlayerController,
+		const FVector2D& ScreenPosition,
+		AActor*& OutActor,
+		struct FEntityHandle& OutEntity,
+		FVector& OutWorldLocation);
+
+	/**
+	 * Resolves the closest Actor or Mass unit under a screen point without filtering out
+	 * enemies, neutrals, or unselectable targets, returning its semantic relation to the local player.
+	 */
+	static ERTSPointerHoverRelation ResolvePointerHoverTarget(
 		APlayerController* PlayerController,
 		const FVector2D& ScreenPosition,
 		AActor*& OutActor,

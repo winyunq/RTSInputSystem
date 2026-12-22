@@ -373,7 +373,12 @@ void URTSCommanderGridWidget::SynchronizeProperties()
 void URTSCommanderGridWidget::NativeConstruct()
 {
 	Super::NativeConstruct ();
-	 CommandSelector = GetOwningPlayer()->FindComponentByClass<URTSSelector> ();
+	CommandSelector = GetOwningPlayer() ? GetOwningPlayer()->FindComponentByClass<URTSSelector>() : nullptr;
+	if (CommandSelector)
+	{
+		CommandSelector->OnTargetingChanged.AddUniqueDynamic(
+			this, &URTSCommanderGridWidget::HandleTargetingChanged);
+	}
 
 	// The command tooltip is part of the command panel, not a mouse-following
 	// tooltip. Blueprint defaults from older widget instances must not move it
@@ -389,6 +394,8 @@ void URTSCommanderGridWidget::NativeConstruct()
 		{
 			Selection->OnCommandRefreshRequested.AddUniqueDynamic(this, &URTSCommanderGridWidget::OnActorGridChanged);
 			Selection->OnCommandNavigationRequested.AddUniqueDynamic(this, &URTSCommanderGridWidget::OnCommandNavigationRequested);
+			CommandFeedbackHandle = Selection->OnCommandFeedbackIssued.AddUObject(
+				this, &URTSCommanderGridWidget::HandleCommandFeedbackIssued);
 		}
 
 		// 监听低层级指令系统的导航请求 (二进制导航)
@@ -425,6 +432,11 @@ void URTSCommanderGridWidget::NativeDestruct()
 		{
 			Selection->OnCommandRefreshRequested.RemoveDynamic(this, &URTSCommanderGridWidget::OnActorGridChanged);
 			Selection->OnCommandNavigationRequested.RemoveDynamic(this, &URTSCommanderGridWidget::OnCommandNavigationRequested);
+			if (CommandFeedbackHandle.IsValid())
+			{
+				Selection->OnCommandFeedbackIssued.Remove(CommandFeedbackHandle);
+				CommandFeedbackHandle.Reset();
+			}
 		}
 
 		if (URTSCommandSubsystem* SignalHub = LP->GetSubsystem<URTSCommandSubsystem>())
@@ -437,7 +449,34 @@ void URTSCommanderGridWidget::NativeDestruct()
 		}
 	}
 
+	if (CommandSelector)
+	{
+		CommandSelector->OnTargetingChanged.RemoveDynamic(
+			this, &URTSCommanderGridWidget::HandleTargetingChanged);
+	}
+
 	Super::NativeDestruct();
+}
+
+void URTSCommanderGridWidget::HandleTargetingChanged(FGameplayTag CommandTag)
+{
+	(void)CommandTag;
+	UpdateCommandStateVisuals();
+}
+
+void URTSCommanderGridWidget::HandleCommandFeedbackIssued(
+	const FRTSSelectionView& Context,
+	FGameplayTag CommandTag,
+	FVector WorldLocation,
+	bool bHasWorldLocation,
+	bool bQueue)
+{
+	(void)Context;
+	(void)CommandTag;
+	(void)WorldLocation;
+	(void)bHasWorldLocation;
+	(void)bQueue;
+	UpdateCommandStateVisuals();
 }
 
 void URTSCommanderGridWidget::InitGridSlots()
@@ -1112,56 +1151,60 @@ void URTSCommanderGridWidget::HandleCommandPanelHotkeyRepeated(
 	const FKey& Hotkey)
 {
 	if (HeldCommandHotkey != Hotkey || HeldCommandSlotIndex != SlotIndex)
-		{
-			return;
-		}
-		const URTSInputPanelSettings* Settings = GetDefault<URTSInputPanelSettings>();
-		if (Settings && Settings->GetPlayerSettingNumber(
-			TEXT("GetCommandPanelHotkeysEnabled"),
-			Settings->bEnableCommandPanelHotkeys ? 1.0 : 0.0) <= 0.5)
-		{
-			return;
-		}
+	{
+		return;
+	}
+	const URTSInputPanelSettings* Settings = GetDefault<URTSInputPanelSettings>();
+	if (Settings && Settings->GetPlayerSettingNumber(
+		TEXT("GetCommandPanelHotkeysEnabled"), Settings->bEnableCommandPanelHotkeys ? 1.0 : 0.0) <= 0.5)
+	{
+		return;
+	}
+	URTSCommandButtonWidget* Button = GridButtons.IsValidIndex(SlotIndex) ? GridButtons[SlotIndex] : nullptr;
+	const URTSCommandButton* Data = Button ? Button->GetData() : nullptr;
+	if (!Data || !Button->IsVisible() || GetEffectiveCommandPanelKey(Data, SlotIndex) != Hotkey)
+	{
+		return;
+	}
+
+	URTSSelector* Selector = nullptr;
+	if (!Data->bRepeatWhileHeld)
+	{
 		APlayerController* PC = CommandPanelInputOwner.Get();
-		URTSCommandButtonWidget* ButtonWidget = GridButtons.IsValidIndex(SlotIndex)
-			? GridButtons[SlotIndex]
-			: nullptr;
-		URTSCommandButton* ButtonData = ButtonWidget ? ButtonWidget->GetData() : nullptr;
-		URTSSelector* Selector = PC ? PC->FindComponentByClass<URTSSelector>() : nullptr;
-		const bool bQueueModifierDown = FSlateApplication::IsInitialized()
+		Selector = PC ? PC->FindComponentByClass<URTSSelector>() : nullptr;
+		const bool bShiftDown = FSlateApplication::IsInitialized()
 			&& FSlateApplication::Get().GetModifierKeys().IsShiftDown();
-		if (!PC
-			|| !bQueueModifierDown
-			|| !ButtonWidget
-			|| ButtonWidget->GetVisibility() != ESlateVisibility::Visible
-			|| !ButtonData
-			|| GetEffectiveCommandPanelKey(ButtonData, SlotIndex) != Hotkey
-			|| !Selector
-			|| !Selector->bIsTargeting
-			|| !Selector->PendingCommandTag.MatchesTagExact(ButtonData->CommandTag))
+		if (!bShiftDown || !Selector || !Selector->bIsTargeting
+			|| !Selector->PendingCommandTag.MatchesTagExact(Data->CommandTag))
 		{
 			return;
 		}
-		UWorld* World = GetWorld();
-		if (!World)
-		{
-			return;
-		}
-		const double CurrentTime = World->GetRealTimeSeconds();
-		const double RepeatDelay = Settings ? Settings->GetPlayerSettingNumber(
-			TEXT("GetCommandPanelHotkeyRepeatDelayIndex"),
-			Settings->CommandPanelHotkeyRepeatDelay) : 0.333333;
-		const double RepeatInterval = Settings ? Settings->GetPlayerSettingNumber(
-			TEXT("GetCommandPanelHotkeyRepeatIntervalIndex"),
-			Settings->CommandPanelHotkeyRepeatInterval) : 0.041667;
-		const double MinimumRepeatInterval = bHasRepeatedCommandHotkey ? RepeatInterval : RepeatDelay;
-		if (CurrentTime - LastCommandHotkeyRepeatTime < MinimumRepeatInterval)
-		{
-			return;
-		}
+	}
+
+	UWorld* World = GetWorld();
+	if (!World)
+	{
+		return;
+	}
+	const double Now = World->GetRealTimeSeconds();
+	const double Delay = Settings ? Settings->GetPlayerSettingNumber(
+		TEXT("GetCommandPanelHotkeyRepeatDelayIndex"), Settings->CommandPanelHotkeyRepeatDelay) : 0.333333;
+	const double Interval = Settings ? Settings->GetPlayerSettingNumber(
+		TEXT("GetCommandPanelHotkeyRepeatIntervalIndex"), Settings->CommandPanelHotkeyRepeatInterval) : 0.041667;
+	if (Now - LastCommandHotkeyRepeatTime < (bHasRepeatedCommandHotkey ? Interval : Delay))
+	{
+		return;
+	}
+	LastCommandHotkeyRepeatTime = Now;
+	bHasRepeatedCommandHotkey = true;
+	if (Selector)
+	{
 		ConfirmPendingTargetWithHotkey(Selector, Hotkey, true);
-		LastCommandHotkeyRepeatTime = CurrentTime;
-		bHasRepeatedCommandHotkey = true;
+	}
+	else if (Button->MainButton && Button->MainButton->GetIsEnabled())
+	{
+		Button->HandleClicked();
+	}
 }
 
 void URTSCommanderGridWidget::HandleCommandPanelHotkeyReleased(const FKey& Hotkey)
@@ -1209,10 +1252,71 @@ void URTSCommanderGridWidget::ExecuteCommandPanelSlot(int32 SlotIndex)
 	ButtonWidget->HandleClicked();
 }
 
+/**
+ * @brief 仅在鼠标左键按住时处理支持连发的命令按钮，不做任何每帧选区或 Tooltip 轮询。
+ * @details
+ * @code{.unparsed}
+ * 选区/发令/瞄准事件 ──→ UpdateCommandStateVisuals()（事件驱动，零每帧遍历）
+ * NativeTick ──→ 仅当左键按下时检查 bRepeatWhileHeld
+ * @endcode
+ * @warning 严禁在此处调用 UpdateCommandStateVisuals() 或遍历 Mass 实体。
+ */
 void URTSCommanderGridWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTime)
 {
 	Super::NativeTick(MyGeometry, InDeltaTime);
-	if (IsVisible()) UpdateCommandStateVisuals();
+	if (!IsVisible())
+	{
+		return;
+	}
+
+	const bool bPointerDown = FSlateApplication::IsInitialized()
+		&& FSlateApplication::Get().GetPressedMouseButtons().Contains(EKeys::LeftMouseButton);
+	if (!bPointerDown)
+	{
+		for (URTSCommandButtonWidget* Button : GridButtons)
+		{
+			if (Button)
+			{
+				Button->NextPointerRepeatTime = 0.0;
+			}
+		}
+		return;
+	}
+
+	const UWorld* World = GetWorld();
+	if (!World)
+	{
+		return;
+	}
+	const double Now = World->GetRealTimeSeconds();
+	for (URTSCommandButtonWidget* Button : GridButtons)
+	{
+		if (!Button) continue;
+
+		const URTSCommandButton* Data = Button->GetData();
+		if (!bPointerDown || !Data || !Data->bRepeatWhileHeld || !Button->IsVisible()
+			|| !Button->MainButton || !Button->MainButton->GetIsEnabled()
+			|| !Button->MainButton->IsPressed() || !Button->MainButton->IsHovered())
+		{
+			Button->NextPointerRepeatTime = 0.0;
+			continue;
+		}
+
+		const URTSInputPanelSettings* Settings = GetDefault<URTSInputPanelSettings>();
+		if (Button->NextPointerRepeatTime <= 0.0)
+		{
+			Button->NextPointerRepeatTime = Now + Settings->GetPlayerSettingNumber(
+				TEXT("GetCommandPanelHotkeyRepeatDelayIndex"), Settings->CommandPanelHotkeyRepeatDelay);
+			continue;
+		}
+		if (Now >= Button->NextPointerRepeatTime)
+		{
+			Button->NextPointerRepeatTime = Now + Settings->GetPlayerSettingNumber(
+				TEXT("GetCommandPanelHotkeyRepeatIntervalIndex"), Settings->CommandPanelHotkeyRepeatInterval);
+			Button->HandleClicked();
+			return;
+		}
+	}
 }
 
 void URTSCommanderGridWidget::UpdateCommandStateVisuals()
@@ -1226,10 +1330,9 @@ void URTSCommanderGridWidget::UpdateCommandStateVisuals()
 			PC = LP->GetPlayerController(GetWorld());
 		}
 
-		if (URTSSelector* Selector = PC ? PC->FindComponentByClass<URTSSelector>() : nullptr;
-			Selector && Selector->bIsTargeting)
+		if (CommandSelector && CommandSelector->bIsTargeting)
 		{
-			ActiveCommandTag = Selector->PendingCommandTag;
+			ActiveCommandTag = CommandSelector->PendingCommandTag;
 		}
 		else if (URTSSelectionSubsystem* Selection = LP->GetSubsystem<URTSSelectionSubsystem>())
 		{
@@ -1254,9 +1357,8 @@ void URTSCommanderGridWidget::UpdateCommandStateVisuals()
 			&& ButtonData->CommandTag.MatchesTagExact(ActiveCommandTag));
 	}
 	APlayerController* Controller = GetOwningPlayer();
-	URTSSelector* Selector = Controller ? Controller->FindComponentByClass<URTSSelector>() : nullptr;
-	URTSCommandButton* TargetingCommand = Selector && Selector->bIsTargeting
-		? Selector->TargetingCommandDefinition.Get() : nullptr;
+	URTSCommandButton* TargetingCommand = CommandSelector && CommandSelector->bIsTargeting
+		? CommandSelector->TargetingCommandDefinition.Get() : nullptr;
 	if (TargetingCommand)
 	{
 		HoveredTooltipButton.Reset();

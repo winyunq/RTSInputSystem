@@ -65,7 +65,8 @@ namespace
 		const FMassBattleBoneStream* ExtraStream = Renderer->ExtraBoneStreams.FindByPredicate(
 			[](const FMassBattleBoneStream& Stream) { return Stream.DataAsset || Stream.Skeleton; });
 		if (!AnimationData && ExtraStream) AnimationData = ExtraStream->DataAsset.Get();
-		USkeletalMesh* SkeletalMesh = AnimationData ? AnimationData->SkeletalMesh.LoadSynchronous() : nullptr;
+		// 头像渲染热路径禁止同步加载；骨骼网格应在 PreparePortraitPreviewComponent / 地图加载阶段预加载。
+	USkeletalMesh* SkeletalMesh = AnimationData ? AnimationData->SkeletalMesh.Get() : nullptr;
 		const FReferenceSkeleton* ReferenceSkeleton = SkeletalMesh ? &SkeletalMesh->GetRefSkeleton()
 			: (ExtraStream && ExtraStream->Skeleton ? &ExtraStream->Skeleton->GetReferenceSkeleton() : nullptr);
 		if (ReferenceSkeleton)
@@ -226,15 +227,27 @@ void URTSActiveGroupWidget::NativeDestruct()
 	Super::NativeDestruct();
 }
 
+/**
+ * @brief 按 PortraitCaptureRateHz（默认 24 Hz）节流刷新 3D 实时头像，避免每帧触发 SceneCapture2D 渲染通道。
+ * @warning 严禁删除节流累加器恢复每帧捕获。
+ */
 void URTSActiveGroupWidget::NativeTick(
 	const FGeometry& MyGeometry,
 	float InDeltaTime)
 {
 	Super::NativeTick(MyGeometry, InDeltaTime);
-	if (PortraitSourceEntity.IsSet()
-		&& PortraitPreviewComponent
-		&& PortraitCaptureComponent)
+	if (!PortraitSourceEntity.IsSet()
+		|| !PortraitPreviewComponent
+		|| !PortraitCaptureComponent)
 	{
+		return;
+	}
+
+	const float Interval = 1.0f / PortraitCaptureRateHz;
+	PortraitCaptureAccumulator += InDeltaTime;
+	if (PortraitCaptureAccumulator >= Interval)
+	{
+		PortraitCaptureAccumulator = FMath::Fmod(PortraitCaptureAccumulator, Interval);
 		CapturePortraitFrame();
 	}
 }
@@ -313,6 +326,7 @@ bool URTSActiveGroupWidget::StartSelectedUnitPortrait(const FRTSUnitData& Data)
 
 	// A selection change may display the previous portrait until the next main view.
 	// Use the engine's deferred capture queue; do not force World end-of-frame updates here.
+	PortraitCaptureAccumulator = 0.0f;
 	PortraitCaptureComponent->CaptureSceneDeferred();
 	ApplyLivePortraitBrush();
 	return true;
@@ -436,6 +450,11 @@ void URTSActiveGroupWidget::PreparePortraitPreviewComponent(
 		|| PortraitPreviewComponents.Contains(Renderer->NiagaraSystemAsset))
 	{
 		return;
+	}
+	if (Renderer->BoneAnimDataAsset && !Renderer->BoneAnimDataAsset->SkeletalMesh.IsNull()
+		&& !Renderer->BoneAnimDataAsset->SkeletalMesh.IsValid())
+	{
+		Renderer->BoneAnimDataAsset->SkeletalMesh.LoadSynchronous();
 	}
 	UNiagaraComponent* Preview = NewObject<UNiagaraComponent>(
 		PortraitPreviewActor, NAME_None, RF_Transient);

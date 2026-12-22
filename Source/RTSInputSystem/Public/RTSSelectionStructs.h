@@ -253,6 +253,50 @@ struct RTSINPUTSYSTEM_API FRTSUnitData
 		Name = TEXT("Unknown");
 		GroupKey = TEXT("Unknown");
 	}
+
+
+
+	/**
+	 * @brief 单位行为/状态徽章展示数据（星际风格 HUD 单位详情栏右侧行为图标及鼠标悬停 Tooltip）。
+	 * @ProductDocument
+	 */
+	struct FBehaviorDisplayData
+	{
+		/** 唯一行为标识，用于增量更新或移除已显示的行为徽章。 */
+		FName Id;
+		/** 行为徽章图标。 */
+		UTexture2D* Icon = nullptr;
+		/** 鼠标悬停行为徽章时显示的标题。 */
+		FText DisplayName;
+		/** 鼠标悬停行为徽章时显示的富文本说明。 */
+		FText Tooltip;
+	};
+
+	using FBehaviorDisplayUpdate = TDelegate<void(const FBehaviorDisplayData&, bool)>;
+	using FBindUnitBehaviorDisplay = TMulticastDelegate<void(
+		UWorld*, const FEntityHandle&, const FBehaviorDisplayUpdate&, TArray<FSimpleDelegate>&)>;
+
+	/**
+	 * @brief 注册单位行为展示绑定源，供 MassBattleFrame 或二次开发模块向单选面板推送行为图标与悬停提示。
+	 * @details 选中单个 Mass 单位时，RTSUnitPanelWidget 广播此委托并收集解绑回调；外部模块只需在状态变化时调用 Update.ExecuteIfBound(Data, bVisible)。
+	 * @code{.cpp}
+	 * FRTSUnitData::OnBindUnitBehaviorDisplay().AddLambda(
+	 *     [](UWorld* World, const FEntityHandle& Entity, const FRTSUnitData::FBehaviorDisplayUpdate& Update, TArray<FSimpleDelegate>& Unbinds)
+	 *     {
+	 *         FRTSUnitData::FBehaviorDisplayData Data;
+	 *         Data.Id = TEXT("Veterancy");
+	 *         Data.DisplayName = FText::FromString(TEXT("老练"));
+	 *         Data.Tooltip = FText::FromString(TEXT("攻击速度提升 15%。"));
+	 *         Update.ExecuteIfBound(Data, true);
+	 *     });
+	 * @endcode
+	 * @ProductDocument
+	 */
+	static FBindUnitBehaviorDisplay& OnBindUnitBehaviorDisplay()
+	{
+		static FBindUnitBehaviorDisplay Sources;
+		return Sources;
+	};
 };
 
 /**

@@ -33,6 +33,11 @@ public:
 
 	virtual void NativeConstruct() override;
 	virtual void NativeDestruct() override;
+	/**
+	 * @brief 仅在鼠标左键按住可连发按钮时处理指针连发。
+	 * @warning 严禁在 NativeTick 中遍历选中单位、调用 GetActiveCommandTag() 或执行 ForceLayoutPrepass()。
+	 *          命令高亮与 Tooltip 状态由 OnSelectionUpdated / OnCommandFeedbackIssued / OnTargetingChanged 事件驱动。
+	 */
 	virtual void NativeTick(const FGeometry& MyGeometry, float InDeltaTime) override;
 	virtual void NativePreConstruct() override;
 	virtual void SynchronizeProperties() override;
@@ -170,6 +175,16 @@ protected:
     FRTSSelectionView LastSelectionView;
 
 	FDelegateHandle CommandNavigationHandle;
+	FDelegateHandle CommandFeedbackHandle;
+
+	UFUNCTION()
+	void HandleTargetingChanged(FGameplayTag CommandTag);
+	void HandleCommandFeedbackIssued(
+		const FRTSSelectionView& Context,
+		FGameplayTag CommandTag,
+		FVector WorldLocation,
+		bool bHasWorldLocation,
+		bool bQueue);
 
 	// Test Asset for debugging
 	UPROPERTY(EditAnywhere, Category = "Debug")

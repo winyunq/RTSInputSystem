@@ -33,6 +33,7 @@ public class RTSInputSystem : ModuleRules
 				"InputCore",
 				"MassAPI",
 				"MassBattle",
+				"MassCore",
 				"MassEntity",
 				"Niagara",
 				"SlateCore",

@@ -47,6 +47,13 @@ public:
 	void InitProgressItem(const FRTSTimedCommandInstance& ProgressItem, AActor* InContext, float IconSize = 144.0f);
 	/** Prepares a reusable empty queue frame with its fixed position as the default face. */
 	void InitEmptyProgressSlot(int32 SlotNumber, float IconSize);
+
+	/**
+	 * @brief 以只读行为徽章模式初始化同一按钮控件（默认 32px、不可点击、仅悬停弹出延迟 Tooltip）。
+	 * @details 命令面板、生产/研发队列与行为徽章复用同一套 UMG 按钮样式（CommandButton_C），仅交互回调与尺寸不同。
+	 * @ProductDocument
+	 */
+	void InitBehaviorBadge(const FRTSUnitData::FBehaviorDisplayData& Behavior, float IconSize = 32.0f);
 	void BindCommandState(const TArray<FRTSUnitData>& Owners);
 
 	/** Returns the underlying data asset for this button. */
@@ -120,10 +127,16 @@ protected:
 	TObjectPtr<UMaterialInstanceDynamic> CooldownMaterial;
 
 	UPROPERTY(Transient)
+	TObjectPtr<UMaterialInstanceDynamic> AutoCastMaterial;
+
+	UPROPERTY(Transient)
 	TObjectPtr<UObject> ProgressActionTarget;
 
 	FName ProgressItemId = NAME_None;
 	bool bProgressItemMode = false;
+	bool bBehaviorBadgeMode = false;
+	FText BehaviorBadgeTitle;
+	FText BehaviorBadgeTooltip;
 	bool bCanCancelProgressItem = false;
 	bool bResearchCopy = false;
 	bool bReturnOnCancel = false;
@@ -143,16 +156,29 @@ protected:
 	bool bIsCooldownActive = false;
 	bool bCommandActive = false;
 	bool bKeyboardPressed = false;
+	bool bPointerPressed = false;
+	bool bPointerHovered = false;
+	bool bIsDisabledVisual = false;
 	bool bHasDefaultBackgroundColor = false;
 	bool bHasDefaultButtonStyle = false;
 	FLinearColor DefaultBackgroundColor = FLinearColor::White;
 	FButtonStyle DefaultButtonStyle;
 
+	// Matches project WW2 palette (MI_WW2_Selected / MI_WW2_Hover / MI_WW2_Pressed burnished brass).
 	UPROPERTY(EditAnywhere, Category = "RTS Command|Feedback")
-	FLinearColor ActiveCommandTint = FLinearColor(0.35f, 1.0f, 0.55f, 1.0f);
+	FLinearColor ActiveCommandTint = FLinearColor(0.84f, 0.70f, 0.38f, 1.0f);
 
 	UPROPERTY(EditAnywhere, Category = "RTS Command|Feedback")
-	FLinearColor KeyboardPressedTint = FLinearColor(1.0f, 0.78f, 0.18f, 1.0f);
+	FLinearColor KeyboardPressedTint = FLinearColor(1.00f, 0.86f, 0.48f, 1.0f);
+
+	UPROPERTY(EditAnywhere, Category = "RTS Command|Feedback")
+	FLinearColor HoverIconTint = FLinearColor(1.10f, 1.06f, 0.98f, 1.0f);
+
+	UPROPERTY(EditAnywhere, Category = "RTS Command|Feedback")
+	FLinearColor DisabledIconTint = FLinearColor(0.42f, 0.44f, 0.40f, 0.62f);
+
+	UPROPERTY(EditAnywhere, Category = "RTS Command|Feedback")
+	FLinearColor AutoCastBrassColor = FLinearColor(0.86f, 0.72f, 0.36f, 1.0f);
 
     // The context actor (to query state)
     UPROPERTY()
@@ -176,5 +202,16 @@ protected:
 	UFUNCTION()
 	void HandleUnhovered();
 
+	UFUNCTION()
+	void HandleButtonPressed();
+
+	UFUNCTION()
+	void HandleButtonReleased();
+
 	void ApplyInteractionVisualState();
+	void ApplyAutoCastMaterialState(bool bEnabled);
+
+    TOptional<EButtonClickMethod::Type> AuthoredClickMethod;
+
+    double NextPointerRepeatTime = 0.0;
 };

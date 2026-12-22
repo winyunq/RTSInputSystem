@@ -52,7 +52,9 @@
 #include "ImageUtils.h"
 #include "Misc/Paths.h"
 #include "Algo/AllOf.h"
+#include "Engine/AssetManager.h"
 #include "Engine/ObjectLibrary.h"
+#include "Engine/StreamableManager.h"
 #include "UObject/StrongObjectPtr.h"
 #include <algorithm>
 #include "GameFramework/GameStateBase.h"
@@ -862,6 +864,7 @@ void URTSSelectionSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 			UObjectLibrary::CreateLibrary(UTexture2D::StaticClass(), false, false));
 		UIAssets->LoadAssetsFromPaths({
 			TEXT("/RTSInputSystem/CommandIcons"), TEXT("/RTSInputSystem/Portraits")} );
+	PreloadConfiguredAssets();
 
     // C++ Auto-Config Grid (Transient)
     // If no grid is provided, use the built-in MassBattle unit grid.
@@ -875,8 +878,87 @@ void URTSSelectionSubsystem::Initialize(FSubsystemCollectionBase& Collection)
     }
 }
 
+void URTSSelectionSubsystem::PreloadConfiguredAssets()
+{
+	if (!UAssetManager::IsInitialized())
+	{
+		return;
+	}
+
+	TArray<FSoftObjectPath> AssetsToLoad;
+	auto AddPath = [&AssetsToLoad](const FSoftObjectPath& Path)
+	{
+		if (Path.IsValid())
+		{
+			AssetsToLoad.AddUnique(Path);
+		}
+	};
+
+	AddPath(DefaultEntityGrid.ToSoftObjectPath());
+	if (const URTSInputPanelSettings* Settings = GetDefault<URTSInputPanelSettings>())
+	{
+		AddPath(Settings->SelectionFxRendererClass.ToSoftObjectPath());
+		AddPath(Settings->CommandFeedbackDecalMaterial.ToSoftObjectPath());
+		AddPath(Settings->HashGridSelectionDecalMaterial.ToSoftObjectPath());
+		AddPath(Settings->CommandButtonWidgetClass.ToSoftObjectPath());
+		AddPath(Settings->ControlGridWidgetClass.ToSoftObjectPath());
+		AddPath(Settings->UnitIconWidgetClass.ToSoftObjectPath());
+		AddPath(Settings->TooltipWidgetClass.ToSoftObjectPath());
+		AddPath(Settings->TopSelectWidgetClass.ToSoftObjectPath());
+		AddPath(Settings->SelectionSlotFrameMaterial.ToSoftObjectPath());
+		AddPath(Settings->DefaultWeaponPresentationIcon.ToSoftObjectPath());
+		AddPath(Settings->CommandFeedbackMesh.ToSoftObjectPath());
+		AddPath(Settings->CommandFeedbackMoveMaterial.ToSoftObjectPath());
+		AddPath(Settings->CommandFeedbackAttackMaterial.ToSoftObjectPath());
+	AddPath(FSoftObjectPath(TEXT("/Engine/BasicShapes/Plane.Plane")));
+	AddPath(FSoftObjectPath(TEXT("/RTSInputSystem/Feedback/M_RTSBuildPlacementGridSurface.M_RTSBuildPlacementGridSurface")));
+	AddPath(FSoftObjectPath(TEXT("/RTSInputSystem/Feedback/M_RTSBuildPlacementGrid.M_RTSBuildPlacementGrid")));
+		for (const FRTSMassUnitTypeProtocol& Protocol : Settings->MassUnitTypeProtocols)
+		{
+			AddPath(Protocol.Icon.ToSoftObjectPath());
+			AddPath(Protocol.CommandGrid.ToSoftObjectPath());
+			AddPath(Protocol.ConfirmationSound.ToSoftObjectPath());
+			AddPath(Protocol.SelectionSound.ToSoftObjectPath());
+		}
+		for (const FRTSCommandLoadoutDefinition& Loadout : Settings->CommandLoadouts)
+		{
+			AddPath(Loadout.CommandGrid.ToSoftObjectPath());
+			for (const FRTSMassUnitCommandSlotDefinition& Slot : Loadout.CommandSlots)
+			{
+				AddPath(Slot.Icon.ToSoftObjectPath());
+			}
+		}
+		for (const auto& Pair : Settings->CommandVoiceClips)
+		{
+			AddPath(Pair.Value.ToSoftObjectPath());
+		}
+		for (const auto& Pair : Settings->WeaponPresentationIcons)
+		{
+			AddPath(Pair.Value.ToSoftObjectPath());
+		}
+		for (const auto& Pair : Settings->ArmorPresentationIcons)
+		{
+			AddPath(Pair.Value.ToSoftObjectPath());
+		}
+	}
+
+	if (!AssetsToLoad.IsEmpty())
+	{
+		// 在地图/子系统初始化阶段同步加载一次并持有句柄，保证首帧 HUD 的 .Get() 必然命中、运行期零卡顿。
+		PreloadedAssetsHandle = UAssetManager::GetStreamableManager().RequestSyncLoad(
+			MoveTemp(AssetsToLoad),
+			false,
+			TEXT("RTSInputSystem.PreloadConfiguredAssets"));
+	}
+}
+
 void URTSSelectionSubsystem::Deinitialize()
 {
+	if (PreloadedAssetsHandle.IsValid())
+	{
+		PreloadedAssetsHandle->ReleaseHandle();
+		PreloadedAssetsHandle.Reset();
+	}
 	OnCommandFeedbackIssued.Clear();
 	OnUnitHealthChanged.Clear();
 	ControlGroups.Reset();
@@ -1170,33 +1252,29 @@ TArray<FEntityHandle> URTSSelectionSubsystem::GetControllableSelectedEntities() 
 FRTSSelectionView URTSSelectionSubsystem::BuildSelectionView()
 {
 	FRTSSelectionView View;
-	 const int32 TotalCount = SelectedActors.Num() + SelectedEntities.Num();
-	const URTSInputPanelSettings* Settings = GetDefault<URTSInputPanelSettings>();
-	const int32 SummaryThreshold = Settings
-		? FMath::Max(1, Settings->SelectionSummaryThreshold)
-		: 16;
-
-	
-		View.Mode =  TotalCount == 0 ? ERTSSelectionMode::Empty:TotalCount == 1 ? ERTSSelectionMode::Single
-	        : TotalCount <= SummaryThreshold ? ERTSSelectionMode::List : ERTSSelectionMode::Summary;
+	const int32 TotalCount = SelectedActors.Num() + SelectedEntities.Num();
+	const int32 SummaryThreshold = FMath::Max(1, GetDefault<URTSInputPanelSettings>()->SelectionSummaryThreshold);
+	const bool bCollectSummaries = TotalCount > SummaryThreshold;
+	View.Mode = TotalCount == 0 ? ERTSSelectionMode::Empty
+		: TotalCount == 1 ? ERTSSelectionMode::Single : ERTSSelectionMode::List;
 	    TArray<TSharedPtr<FRTSSelectionView>> Groups;
 	        int32 NewActiveIndex = INDEX_NONE;
 	    
-	    TMap<FString, int32> GroupIndices;
+		MassSelectionGroupIndices.Reset();
 	    TArray<TArray<FEntityHandle>> GroupEntities;
 	    TMap<FString, FRTSUnitData> Summaries;
 	    const auto AddUnit = [&](FRTSUnitData Data )
 	{
 		 if ( View .Mode == ERTSSelectionMode::Single) View.SingleUnit = Data;
-		        if (View.Mode == ERTSSelectionMode::Summary) AddOrUpdateSummaryGroup(Summaries, Data);
+		        if (bCollectSummaries) AddOrUpdateSummaryGroup(Summaries, Data);
 		        else View.Items.Add(Data);
 		        if (!Data.bIsMassEntity) return;
 		        const FString Key = GetSelectionUnitGroupKey(Data);
-		        int32* Existing = GroupIndices.Find(Key);
+		        int32* Existing = MassSelectionGroupIndices.Find(Key);
 		        const int32 Index = Existing ? *Existing : Groups.Num();
 		        if (!Existing)
 		        {
-		            GroupIndices.Add(Key, Index);
+		            MassSelectionGroupIndices.Add(Key, Index);
 		            const auto Group = MakeShared<FRTSSelectionView>();
 		             Groups.Add( Group );
 		            		            Group->Mode = ERTSSelectionMode::Single;
@@ -1213,8 +1291,17 @@ FRTSSelectionView URTSSelectionSubsystem::BuildSelectionView()
 		for (const FEntityHandle& Entity : SelectedEntities ) AddUnit(CreateUnitDataFromEntity(Entity));
 		    for (int32 Index = 0; Index < Groups.Num(); ++Index)
 		        Groups[Index]->CommandEntities = MakeShared<const TArray<FEntityHandle>>(MoveTemp(GroupEntities[Index]));
-		    if (View.Mode == ERTSSelectionMode::Summary)
-		        for (auto& Pair : Summaries ) View.Items.Add(MoveTemp(Pair.Value));
+		if (bCollectSummaries)
+		{
+			if (Summaries.Num() > 1)
+			{
+				View.Mode = ERTSSelectionMode::Summary;
+			}
+			for (auto& Pair : Summaries)
+			{
+				View.Items.Add(MoveTemp(Pair.Value));
+			}
+		}
 		View.Items.Sort([](const FRTSUnitData& A, const FRTSUnitData& B)
 		{
 			const int32 Compare = A.Name.Compare(B.Name);
@@ -1274,9 +1361,21 @@ FRTSSelectionView URTSSelectionSubsystem::BuildSelectionView()
 
 	if (AvailableGroupKeys.IsValidIndex(CurrentGroupIndex)) View.ActiveGroupKey = AvailableGroupKeys[CurrentGroupIndex];
 
-	 if (const int32* Active = GroupIndices.Find(View.ActiveGroupKey)) NewActiveIndex = *Active ; CommandGroups = MoveTemp(Groups);
+	 if (const int32* Active = MassSelectionGroupIndices.Find(View.ActiveGroupKey)) NewActiveIndex = *Active ; CommandGroups = MoveTemp(Groups);
 	     ActiveCommandGroupIndex = NewActiveIndex;
 	     CommandGroupIndex.Reset() ; return  CurrentSelectionView = MoveTemp( View ) ;
+}
+
+FRTSUnitData URTSSelectionSubsystem::GetSelectedUnitDataAt(int32 Index) const
+{
+	if (SelectedActors.IsValidIndex(Index))
+	{
+		return CreateUnitDataFromActor(SelectedActors[Index]);
+	}
+
+	const int32 EntityIndex = Index - SelectedActors.Num();
+	return SelectedEntities.IsValidIndex(EntityIndex)
+		? CreateUnitDataFromEntity(SelectedEntities[EntityIndex]) : FRTSUnitData();
 }
 
 TArray<FRTSUnitData> URTSSelectionSubsystem::GetUnitGroupMembers(const FString& GroupKey) const
@@ -2160,22 +2259,21 @@ FGameplayTagContainer URTSSelectionSubsystem::BuildSelectionTags(
 	const FGameplayTag UnitTypeTag) const
 {
 	FGameplayTagContainer Tags = ExplicitTags;
-	const FString SearchText = (TypeKey + TEXT(" ") + Role).ToLower();
-	const FGameplayTag InfantryType = FGameplayTag::RequestGameplayTag(
+	static const FGameplayTag InfantryType = FGameplayTag::RequestGameplayTag(
 		FName(TEXT("RTS.UnitClass.Infantry")), false);
-	const FGameplayTag ArmorType = FGameplayTag::RequestGameplayTag(
+	static const FGameplayTag ArmorType = FGameplayTag::RequestGameplayTag(
 		FName(TEXT("RTS.UnitClass.Armor")), false);
-	const FGameplayTag ArtilleryType = FGameplayTag::RequestGameplayTag(
+	static const FGameplayTag ArtilleryType = FGameplayTag::RequestGameplayTag(
 		FName(TEXT("RTS.UnitClass.Artillery")), false);
-	const FGameplayTag AirType = FGameplayTag::RequestGameplayTag(
+	static const FGameplayTag AirType = FGameplayTag::RequestGameplayTag(
 		FName(TEXT("RTS.UnitClass.Air")), false);
-	const FGameplayTag NavalType = FGameplayTag::RequestGameplayTag(
+	static const FGameplayTag NavalType = FGameplayTag::RequestGameplayTag(
 		FName(TEXT("RTS.UnitClass.Naval")), false);
-	const FGameplayTag OfficerType = FGameplayTag::RequestGameplayTag(
+	static const FGameplayTag OfficerType = FGameplayTag::RequestGameplayTag(
 		FName(TEXT("RTS.UnitClass.Officer")), false);
-	const FGameplayTag StructureType = FGameplayTag::RequestGameplayTag(
+	static const FGameplayTag StructureType = FGameplayTag::RequestGameplayTag(
 		FName(TEXT("RTS.UnitClass.Structure")), false);
-	const FGameplayTag StructureRootTag = FGameplayTag::RequestGameplayTag(
+	static const FGameplayTag StructureRootTag = FGameplayTag::RequestGameplayTag(
 		FName(TEXT("RTS.Selection.Structure")), false);
 	const bool bTypedStructure = StructureType.IsValid()
 		&& UnitTypeTag.MatchesTagExact(StructureType);
@@ -2214,6 +2312,7 @@ FGameplayTagContainer URTSSelectionSubsystem::BuildSelectionTags(
 		return Tags;
 	}
 
+	const FString SearchText = (TypeKey + TEXT(" ") + Role).ToLower();
 	const bool bStructure = bExplicitStructure || ContainsAny(SearchText,
 		{ TEXT("structure"), TEXT("defence"), TEXT("defense"), TEXT("bunker"), TEXT("building"), TEXT("production"),
 		  TEXT("barracks"), TEXT("factory"), TEXT("shipyard"), TEXT("airfield"), TEXT("airport"), TEXT("government"),
@@ -2364,40 +2463,9 @@ void URTSSelectionSubsystem::CollectUnitsMatchingQuery(
 		}
 	}
 
-	// Actor-backed units are retained as a compatibility path for authored actors.
-	if (Query.bIncludeActorUnits)
-	{
-		UWorld* World = GetWorld();
-		for (TActorIterator<AActor> It(World); It; ++It)
-		{
-			AActor* Actor = *It;
-			URTSSelectable* Selectable = Actor ? Actor->FindComponentByClass<URTSSelectable>() : nullptr;
-			if (!Selectable || !IsActorControllable(Actor) || (Query.bIdleOnly && !Selectable->bIsIdle))
-			{
-				continue;
-			}
-
-			// A visual proxy must not be counted a second time beside its Mass entity.
-			if (Query.bIncludeMassEntities)
-			{
-				if (const UMassBattleAgentComponent* MassAgent = Actor->FindComponentByClass<UMassBattleAgentComponent>())
-				{
-					if (MassAgent->GetEntityHandle().IsSet())
-					{
-						continue;
-					}
-				}
-			}
-
-			const FString TypeKey = GetActorGroupKey(Actor);
-			const FString Role = Actor->GetClass() ? Actor->GetClass()->GetName() : Actor->GetName();
-			const FGameplayTagContainer SelectionTags = BuildSelectionTags(TypeKey, Role, Selectable->SelectionTags);
-			if (MatchesRequiredSelectionTag(Query, SelectionTags))
-			{
-				OutActors.Add(Actor);
-			}
-		}
-	}
+	// 本项目为纯 MassEntity 架构，不存在可选中 Actor 单位。
+	// @warning 严禁在此恢复 TActorIterator<AActor> 全图扫描。
+	(void)Query.bIncludeActorUnits;
 }
 
 int32 URTSSelectionSubsystem::SelectUnitsByQuery(const FRTSSelectionQuery& Query, ERTSSelectionModifier Modifier)
@@ -2461,15 +2529,17 @@ void URTSSelectionSubsystem::RemoveUnit(const FRTSUnitData& UnitData)
 void URTSSelectionSubsystem::SelectGroup(const FString& GroupKey)
 {
 	TArray<AActor*> NewActors;
-	TArray<FEntityHandle> NewEntities;
+	for (AActor* Actor : SelectedActors)
+	{
+		if (Actor && GetActorGroupKey(Actor) == GroupKey)
+		{
+			NewActors.Add(Actor);
+		}
+	}
 
-	for (AActor* Act : SelectedActors) if (Act && GetActorGroupKey(Act) == GroupKey) NewActors.Add(Act);
-	for (const FEntityHandle& Handle : SelectedEntities)
-    {
-        FRTSUnitData Data = CreateUnitDataFromEntity(Handle);
-        if (GetSelectionUnitGroupKey(Data) == GroupKey) NewEntities.Add(Handle);
-    }
-
+	const int32* GroupIndex = MassSelectionGroupIndices.Find(GroupKey);
+	const TArray<FEntityHandle> EmptyEntities;
+	const TArray<FEntityHandle>& NewEntities = GroupIndex ? *CommandGroups[*GroupIndex]->CommandEntities : EmptyEntities;
 	SetSelectedUnits(NewActors, NewEntities, ERTSSelectionModifier::Replace);
 }
 
@@ -2586,8 +2656,40 @@ FRTSUnitData URTSSelectionSubsystem::CreateUnitDataFromEntity(const FEntityHandl
 						Data.MaxHealth = Health->Maximum;
 					}
 
+					const FDamage* Damage = EM.GetFragmentDataPtr<FDamage>(NativeHandle);
 					ReadCombatStats(Data, EM.GetFragmentDataPtr<FAttack>(NativeHandle),
-						EM.GetFragmentDataPtr<FDamage>(NativeHandle), EM.GetFragmentDataPtr<FDefence>(NativeHandle));
+						Damage, EM.GetFragmentDataPtr<FDefence>(NativeHandle));
+
+					// The optional mobile-fire module owns mounted weapon timing and range.
+					const UScriptStruct* MobileFireType = FindObject<UScriptStruct>(nullptr,
+						TEXT("/Script/MassBattleSingleTurretRuntime.MBSTMobileFireShared"));
+					if (MobileFireType)
+					{
+						struct FMobileFireUnitView : FMassEntityView
+						{
+							using FMassEntityView::FMassEntityView;
+							using FMassEntityView::GetSharedFragmentPtr;
+						};
+						const FMobileFireUnitView UnitView(EM, NativeHandle);
+						if (const void* Fire = UnitView.GetSharedFragmentPtr(*MobileFireType))
+						{
+							const FObjectPropertyBase* Profile = FindFProperty<FObjectPropertyBase>(MobileFireType, TEXT("Profile"));
+							if (Profile && Profile->GetObjectPropertyValue_InContainer(Fire))
+							{
+								const auto ReadFireSetting = [MobileFireType, Fire](FName Name)
+								{
+									const FFloatProperty* Field = FindFProperty<FFloatProperty>(MobileFireType, Name);
+									return Field ? Field->GetPropertyValue_InContainer(Fire) : 0.0f;
+								};
+
+								Data.bHasWeapon = true;
+								Data.WeaponDamage = Damage ? Damage->Damage : 0.0f;
+								Data.WeaponRange = ReadFireSetting(TEXT("MaximumRange"));
+								Data.WeaponPeriod = FMath::Max(ReadFireSetting(TEXT("CooldownSeconds")),
+									ReadFireSetting(TEXT("RecoverSeconds"))) + ReadFireSetting(TEXT("WindupSeconds"));
+							}
+						}
+					}
 					EnsureSelectionDataDefaults(Data, SubTypeIndex, static_cast<uint32>(SubTypeIndex));
 					OnEnrichMassUnitData().Broadcast(World, Handle, Data);
                     return Data;

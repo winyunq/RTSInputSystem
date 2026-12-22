@@ -1,3 +1,4 @@
+#include "RTSUnitTypeProtocol.h"
 // Copyright 2026 Winyunq. All Rights Reserved.
 
 /**
@@ -21,9 +22,16 @@
 #include "Misc/ConfigCacheIni.h"
 #include "Misc/Paths.h"
 #include "Engine/World.h"
+#include "Engine/StaticMesh.h"
+#include "Misc/PackageName.h"
+#include "DataAssets/MassBattleAgentConfigDataAsset.h"
+#include "Rendering/MassBattleAgentRenderer.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Misc/AutomationTest.h"
+#include "Materials/MaterialInterface.h"
+#include "MaterialShared.h"
+#include "RHI.h"
 #endif
 
 namespace
@@ -219,8 +227,6 @@ const URTSInputPanelSettings* RTSUnitTypeProtocol::GetSettings()
 	{
 		UE_LOG(LogRTSInputSystem, Warning,
 			TEXT("Could not locate RTSInputSystem while loading RTS unit protocols."));
-		ApplyBuiltInBuilderDefenseLayout(Settings);
-		ApplyBuiltInBuilderProductionLayout(Settings);
 		return Settings;
 	}
 
@@ -236,17 +242,14 @@ const URTSInputPanelSettings* RTSUnitTypeProtocol::GetSettings()
 		UE_LOG(LogRTSInputSystem, Warning,
 			TEXT("Could not read RTS unit protocol defaults from %s."),
 			*PluginConfigPath);
-		ApplyBuiltInBuilderDefenseLayout(Settings);
-		ApplyBuiltInBuilderProductionLayout(Settings);
 		return Settings;
 	}
 
 	UObject::FLoadConfigParams LoadParams;
 	LoadParams.ConfigClass = URTSInputPanelSettings::StaticClass();
 	LoadParams.OverrideFile = &PluginDefaults;
+	// 纯只读加载 INI 配置，严禁在 C++ 中反向修改或覆写 Settings->CommandLoadouts。
 	Settings->LoadConfig(LoadParams);
-	ApplyBuiltInBuilderDefenseLayout(Settings);
-	ApplyBuiltInBuilderProductionLayout(Settings);
 	UE_LOG(LogRTSInputSystem, Display,
 		TEXT("Loaded RTS unit protocols and command cards from %s (Protocols=%d, Loadouts=%d)."),
 		*PluginConfigPath,
@@ -492,7 +495,7 @@ bool FRTSTankAssetIdentityProtocolTest::RunTest(const FString& Parameters)
 	{
 		return false;
 	}
-	const FName TankKey(TEXT("/Game/Unit/Actor/Army/Tank/Common/Gen_Common_Tank_TwinMachineGun_Handpainted/Common_Tank_TwinMachineGun_Handpainted.Common_Tank_TwinMachineGun_Handpainted"));
+	const FName TankKey(TEXT("/Game/Unit/Common/TankFactory/LightTank/MachineGunTank/Unit.Unit"));
 	const FRTSMassUnitTypeProtocol* Tank =
 		RTSUnitTypeProtocol::FindByNetworkKeyOrSubType(Settings, TankKey, 52);
 	if (TestNotNull(TEXT("Exact tank asset identity resolves a protocol"), Tank))
@@ -510,7 +513,7 @@ bool FRTSTankAssetIdentityProtocolTest::RunTest(const FString& Parameters)
 	TSet<FString> TankPaths;
 	for (const FRTSMassUnitTypeProtocol& Protocol : Settings->MassUnitTypeProtocols)
 	{
-		if (Protocol.UnitAssetPath.StartsWith(TEXT("/Game/Unit/Actor/Army/Tank/")))
+		if ((Protocol.UnitAssetPath.StartsWith(TEXT("/Game/Unit/Actor/Army/Tank/")) || Protocol.UnitAssetPath.Contains(TEXT("/TankFactory/")) || (Protocol.UnitAssetPath.Contains(TEXT("/VehicleFactory/")) && !Protocol.UnitAssetPath.Contains(TEXT("/AntiTankGun/")))))
 		{
 			TestTrue(TEXT("Tank asset protocol path is unique"),
 				!TankPaths.Contains(Protocol.UnitAssetPath));
@@ -524,8 +527,64 @@ bool FRTSTankAssetIdentityProtocolTest::RunTest(const FString& Parameters)
 
 namespace RTSUnitTypeProtocol
 {
-FSoftObjectPath ResolveCountryTankConfig(const UObject* WorldContext, int32 TeamIndex, const FSoftObjectPath& GenericConfig)
+FOnResolveCountryTankConfig& GetCountryTankConfigResolver()
 {
+	static FOnResolveCountryTankConfig Resolver;
+	return Resolver;
+}
+
+/// @brief 内部辅助：按当前战区与阵营查询 GGameIni 中的阵营生产配置表（不局限于单一战区）
+static FSoftObjectPath ResolveIniFactionProductionConfig(
+	const UWorld& World,
+	const int32 TeamIndex,
+	const FName ProductionIndex)
+{
+	if (TeamIndex <= 0 || ProductionIndex.IsNone() || !GConfig)
+	{
+		return {};
+	}
+
+	FString Theater = World.URL.GetOption(TEXT("Theater="), TEXT(""));
+	if (Theater.IsEmpty())
+	{
+		const FString MapPackage = World.GetOutermost()->GetName();
+		if (MapPackage.Contains(TEXT("/Map/EastAsia/")))
+		{
+			Theater = TEXT("EastAsia");
+		}
+		else if (MapPackage.Contains(TEXT("/Map/Europe/")))
+		{
+			Theater = TEXT("Europe");
+		}
+	}
+	if (Theater.IsEmpty())
+	{
+		return {};
+	}
+
+	const FString SkinsSection = TEXT("RTS.FactionSkins.") + Theater;
+	FString Skin;
+	if (!GConfig->GetString(*SkinsSection, *LexToString(TeamIndex), Skin, GGameIni) || Skin.IsEmpty())
+	{
+		return {};
+	}
+
+	FString AssetPath;
+	const FString Section = TEXT("RTS.FactionProduction.") + Skin;
+	GConfig->GetString(*Section, *ProductionIndex.ToString(), AssetPath, GGameIni);
+	return FSoftObjectPath(MoveTemp(AssetPath));
+}
+
+/// @brief 内部辅助：按战区与阵营查通用坦克变体表（SubTypeIndex 3801-3814）
+static FSoftObjectPath ResolveTankVariantConfig(
+	const UObject* WorldContext,
+	const int32 TeamIndex,
+	const FSoftObjectPath& GenericConfig)
+{
+	if (GetCountryTankConfigResolver().IsBound())
+	{
+		return GetCountryTankConfigResolver().Execute(WorldContext, TeamIndex, GenericConfig);
+	}
 	const URTSInputPanelSettings* Settings = GetSettings();
 	const FRTSMassUnitTypeProtocol* Generic = FindByNetworkKeyOrSubType(Settings, FName(*GenericConfig.ToString()), INDEX_NONE);
 	if (!Generic || Generic->SubTypeIndex < 3801 || Generic->SubTypeIndex > 3814 || Generic->UnitAssetPath != GenericConfig.ToString())
@@ -533,7 +592,10 @@ FSoftObjectPath ResolveCountryTankConfig(const UObject* WorldContext, int32 Team
 		return GenericConfig;
 	}
 	const UWorld* World = WorldContext ? WorldContext->GetWorld() : nullptr;
-	if (!World) return GenericConfig;
+	if (!World)
+	{
+		return GenericConfig;
+	}
 	const FString Theater = World->URL.GetOption(TEXT("Theater="), TEXT(""));
 	const FString MapPackage = World->GetOutermost()->GetName();
 	const bool bEurope = Theater == TEXT("Europe") || (Theater.IsEmpty() && MapPackage.Contains(TEXT("/Map/Europe/")));
@@ -567,7 +629,15 @@ FSoftObjectPath ResolveCountryTankConfig(const UObject* WorldContext, int32 Team
 		case 2:
 		case 4:
 		case 5: CountryRow = 4; break;
-		case 3: CountryRow = 7; break;
+		case 3:
+		case 6:
+		case 7:
+		case 8:
+		case 9:
+		case 10:
+		case 11:
+		case 12:
+		case 13: CountryRow = 7; break;
 		default: return GenericConfig;
 		}
 	}
@@ -595,10 +665,166 @@ FSoftObjectPath ResolveCountryTankConfig(const UObject* WorldContext, int32 Team
 	const int32 VariantSubType = Variants[CountryRow][Generic->SubTypeIndex - 3801];
 	const FRTSMassUnitTypeProtocol* Variant = VariantSubType != INDEX_NONE ? FindBySubType(Settings, VariantSubType) : nullptr;
 	if (!Variant || Variant->TypeKey != Generic->TypeKey || Variant->ProductionCommand != Generic->ProductionCommand
-		|| !Variant->UnitAssetPath.StartsWith(TEXT("/Game/Unit/Actor/Army/Tank/")))
+		|| !(Variant->UnitAssetPath.StartsWith(TEXT("/Game/Unit/Actor/Army/Tank/")) || Variant->UnitAssetPath.Contains(TEXT("/TankFactory/")) || (Variant->UnitAssetPath.Contains(TEXT("/VehicleFactory/")) && !Variant->UnitAssetPath.Contains(TEXT("/AntiTankGun/")))))
 	{
 		return GenericConfig;
 	}
 	return FSoftObjectPath(Variant->UnitAssetPath);
+}
+
+FSoftObjectPath GenericOfficerConfig()
+{
+	// The command worker template must retain construction abilities on fallback.
+	const auto* Protocol = FindBySubType(GetSettings(), 3206);
+	return Protocol ? FSoftObjectPath(Protocol->UnitAssetPath) : FSoftObjectPath();
+}
+
+static bool HasInfantryVisuals(const FSoftObjectPath& Path)
+{
+	if (!Path.IsValid() || !FPackageName::DoesPackageExist(Path.GetLongPackageName()))
+	{
+		return false;
+	}
+	const auto* Config = Cast<UMassBattleAgentConfigDataAsset>(Path.TryLoad());
+	UClass* Class = Config ? Config->Visualize.RendererClass.LoadSynchronous() : nullptr;
+	const auto* Renderer = Class ? Class->GetDefaultObject<AMassBattleAgentRenderer>() : nullptr;
+	if (!Renderer || !Renderer->AgentMesh || !Renderer->NiagaraSystemAsset
+		|| (Renderer->BoneAnimDataAsset && !Renderer->BoneBaseMaterial))
+	{
+		return false;
+	}
+	const auto& Slots = Renderer->AgentMesh->GetStaticMaterials();
+	return !Slots.IsEmpty() && !Slots.ContainsByPredicate([](const FStaticMaterial& Slot)
+	{
+		return !Slot.MaterialInterface;
+	});
+}
+
+FSoftObjectPath ResolveFactionUnitConfig(
+	const UObject* WorldContext,
+	const int32 TeamIndex,
+	const FSoftObjectPath& GenericConfig,
+	const FName ProductionCommandTag)
+{
+	const UWorld* World = WorldContext ? WorldContext->GetWorld() : nullptr;
+	const FString Path = GenericConfig.GetAssetPathString();
+	const bool bInfantry = Path.Contains(TEXT("/Army/Infantry/")) || Path.Contains(TEXT("/Barracks/"));
+	const bool bDefault = GenericConfig == FSoftObjectPath(GenericInfantry)
+		|| GenericConfig.GetAssetName() == TEXT("Default_AssaultInfantry_StG44");
+	// Older maps store the visual proxy directly, including the exported _Complete variant.
+	const bool bLegacyRifle = bInfantry && GenericConfig.GetAssetName().Contains(TEXT("_Rifleman_"));
+	FName Command = ProductionCommandTag;
+	if (Command.IsNone() && bInfantry && GenericConfig.GetAssetName().Contains(TEXT("_Officer_")))
+	{
+		Command = TEXT("RTS.Command.Train.Prototype.Infantry.Unit10");
+	}
+	if (Command.IsNone() && (bDefault || bLegacyRifle))
+	{
+		Command = TEXT("RTS.Command.Train.Prototype.Infantry.Unit1");
+	}
+	if (World && !Command.IsNone())
+	{
+		const FSoftObjectPath Variant = ResolveIniFactionProductionConfig(*World, TeamIndex, Command);
+		const FString VariantPath = Variant.GetAssetPathString();
+		const bool bVariantIsInfantry = VariantPath.Contains(TEXT("/Army/Infantry/")) || VariantPath.Contains(TEXT("/Barracks/"));
+		if (!Variant.IsNull() && (!bInfantry || (bVariantIsInfantry && HasInfantryVisuals(Variant))))
+		{
+			return Variant;
+		}
+		if (bInfantry)
+		{
+			const FSoftObjectPath Fallback(GenericInfantry);
+			if (Command == TEXT("RTS.Command.Train.Prototype.Infantry.Unit10"))
+			{
+				const auto Officer = GenericOfficerConfig();
+				if (HasInfantryVisuals(Officer)) { return Officer; }
+			}
+			if (!bDefault && !bLegacyRifle && Variant.IsNull() && HasInfantryVisuals(GenericConfig))
+			{
+				return GenericConfig;
+			}
+			if (HasInfantryVisuals(Fallback))
+			{
+				return Fallback;
+			}
+			UE_LOG(LogTemp, Error, TEXT("No usable infantry config for team %d (%s)"), TeamIndex, *Command.ToString());
+			return {};
+		}
+	}
+	return ResolveTankVariantConfig(WorldContext, TeamIndex, GenericConfig);
+}
+
+#if WITH_DEV_AUTOMATION_TESTS
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRTSEastAsiaInfantryTest, "Winyunq.RTSInputSystem.EastAsiaInfantry",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FRTSEastAsiaInfantryTest::RunTest(const FString& Parameters)
+{
+	UWorld* World = UWorld::CreateWorld(EWorldType::None, false);
+	World->URL.AddOption(TEXT("Theater=EastAsia"));
+	const FSoftObjectPath Generic(GenericInfantry);
+	TestTrue(TEXT("Generic renderer"), HasInfantryVisuals(Generic));
+	for (const auto& Pair : TMap<int32, FString>{{1, TEXT("Japan_Rifleman")}, {3, TEXT("Nationalist_Helmet")},
+		{10, TEXT("EighthRoute")}, {11, TEXT("Regional")}, {24, TEXT("Regional")}})
+	{
+		const auto Resolved = ResolveFactionUnitConfig(World, Pair.Key, Generic);
+		TestTrue(*Resolved.ToString(), Resolved.GetAssetName().Contains(Pair.Value));
+		TestTrue(TEXT("Militia and implicit infantry agree"), Resolved == ResolveFactionUnitConfig(
+			World, Pair.Key, Generic, TEXT("RTS.Command.Train.Militia")));
+	}
+	TestTrue(TEXT("Unknown team"), Generic == ResolveFactionUnitConfig(World, 99, Generic));
+	TestTrue(TEXT("Missing role uses the generic template"), Generic == ResolveFactionUnitConfig(
+		World, 3, Generic, TEXT("RTS.Command.Train.Prototype.Infantry.Unit5")));
+#if WITH_EDITOR
+	if (FApp::CanEverRender() && !GUsingNullRHI)
+	{
+		for (int32 Team : {1, 3, 10, 11, 99})
+		{
+			const auto Path = ResolveFactionUnitConfig(World, Team, Generic);
+			const auto* Config = Cast<UMassBattleAgentConfigDataAsset>(Path.TryLoad());
+			UClass* Class = Config ? Config->Visualize.RendererClass.LoadSynchronous() : nullptr;
+			if (!Class) { AddError(Path.ToString()); continue; }
+			const auto* Renderer = Class->GetDefaultObject<AMassBattleAgentRenderer>();
+			for (const auto& Slot : Renderer->AgentMesh->GetStaticMaterials())
+			{
+				auto* Material = Slot.MaterialInterface.Get();
+				auto* Resource = Material->GetMaterialResource(GMaxRHIShaderPlatform);
+				if (!TestNotNull(Material->GetPathName(), Resource)) { continue; }
+				if (!Resource->IsGameThreadShaderMapComplete())
+				{
+					Resource->CacheShaders(EMaterialShaderPrecompileMode::Synchronous);
+					Resource->FinishCompilation();
+				}
+				for (const auto& Error : Resource->GetCompileErrors()) { AddError(Error); }
+				TestTrue(Material->GetPathName(), Resource->GetCompileErrors().IsEmpty()
+					&& Resource->IsGameThreadShaderMapComplete());
+			}
+		}
+	}
+#endif
+	World->URL.RemoveOption(TEXT("Theater="));
+	World->URL.AddOption(TEXT("Theater=Europe"));
+	for (int32 Team : {1, 2, 8, 15})
+	{
+		TestTrue(TEXT("European infantry proxy"), ResolveFactionUnitConfig(World, Team, Generic) != Generic);
+	}
+	World->DestroyWorld(false);
+	return true;
+}
+#endif
+
+FSoftObjectPath ResolveFactionProductionConfig(
+	const UWorld& World,
+	const int32 TeamIndex,
+	const FName ProductionIndex)
+{
+	return ResolveIniFactionProductionConfig(World, TeamIndex, ProductionIndex);
+}
+
+FSoftObjectPath ResolveCountryTankConfig(
+	const UObject* WorldContext,
+	const int32 TeamIndex,
+	const FSoftObjectPath& GenericConfig)
+{
+	return ResolveFactionUnitConfig(WorldContext, TeamIndex, GenericConfig, NAME_None);
 }
 }

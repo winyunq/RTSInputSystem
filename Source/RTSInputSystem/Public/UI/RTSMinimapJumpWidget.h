@@ -40,6 +40,13 @@ public:
 	void SetLocationPicking(bool bEnabled) { bLocationPicking = bEnabled; }
 	void ShowLocationMarker(const FVector& Location, const FLinearColor& Color);
 
+	/**
+	 * @brief 在小地图上推送收缩锁定式战术脉冲（直径从 StartDiameterPixels 收缩至 LockDiameterPixels 后小幅波动）。
+	 * @details 默认 96px 收缩锁定到 64px（512px 小地图占比 18.75% → 12.5%，半径 48px → 32px），无活跃脉冲时零 Timer/Tick 开销，最多并发 8 个。
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Minimap|Alert")
+	void PushAlertPing(const FVector& WorldLocation, const FLinearColor& Color, float Duration = 1.25f, float LockDiameterPixels = 64.0f, float StartDiameterPixels = 96.0f);
+
 	UPROPERTY(BlueprintAssignable, Category = "Minimap")
 	FOnMinimapWorldLocation OnLocationPicked;
 
@@ -107,6 +114,20 @@ protected:
 private:
 	TWeakObjectPtr<UActorComponent> CachedJumpComponent;
 	bool bLocationPicking = false;
+	struct FMinimapAlertPing
+	{
+		FVector WorldLocation = FVector::ZeroVector;
+		FLinearColor Color = FLinearColor(0.95f, 0.22f, 0.16f, 1.0f);
+		double StartTime = 0.0;
+		float Duration = 1.2f;
+		float LockDiameterPixels = 64.0f;
+		float StartDiameterPixels = 96.0f;
+	};
+	static constexpr int32 MaxAlertPings = 8;
+	TArray<FMinimapAlertPing> AlertPings;
+	FTimerHandle AlertPingTimerHandle;
+	void TickAlertPings();
+
 	FVector MarkerLocation = FVector::ZeroVector;
 	FLinearColor MarkerColor = FLinearColor::Yellow;
 	double MarkerExpiresAt = 0.0;

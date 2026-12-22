@@ -368,18 +368,18 @@ public:
 		CommandTag = FGameplayTag::RequestGameplayTag(FName("RTS.Command.Build.Airfield"), false);
 		TargetType = ERTSCommandTargetType::Location;
 		DisplayName = FText::FromString(TEXT("建造机场"));
-		Description = FText::FromString(TEXT("建造一座6×6格区域机场，作为空军生产与调度设施。<n/><n/><RichText.Yellow>定位： 空军产能。</>"));
+		Description = NSLOCTEXT("RTSCityCommands", "BuildAirfieldDescription", "建造一座5×5格区域机场，作为空军生产与调度设施。<n/><n/><RichText.Yellow>定位： 空军产能。</>");
 		PreferredIndex = 9; // Row 2, Col 5
 		DefaultCooldown = 0.0f;
 		LowValueCost = 0;
 		HighValueCost = 0;
-		PlacementFootprintCells = FIntPoint(6, 6);
+		PlacementFootprintCells = FIntPoint(5, 5);
 		PlacementPreviewUnit = TSoftObjectPtr<UMassBattleAgentConfigDataAsset>(FSoftObjectPath(TEXT(
 			"/Game/Unit/Actor/Building/Production/Airfield/Common_Airfield_RegionalAirport/Common_Airfield_RegionalAirport.Common_Airfield_RegionalAirport")));
 	}
 };
 
-/** City capacity building: an 8x8 coastal shipyard with a 2x4 open-water basin. */
+/// @brief City capacity building: a 6x6 coastal shipyard with an open-water basin.
 UCLASS()
 class RTSINPUTSYSTEM_API URTSCmd_BuildShipyard : public URTSBuiltinCommandButton
 {
@@ -390,10 +390,10 @@ public:
 		CommandTag = FGameplayTag::RequestGameplayTag(FName("RTS.Command.Build.Shipyard"), false);
 		TargetType = ERTSCommandTargetType::Location;
 		DisplayName = FText::FromString(TEXT("建造船厂"));
-		Description = FText::FromString(TEXT("建造一座8×8格船厂；朝海侧保留2×4格开放水槽。海岸层接入前仅校验陆地主锚点。<n/><n/><RichText.Yellow>定位： 海军产能。</>"));
+		Description = NSLOCTEXT("RTSCityCommands", "BuildShipyardDescription", "建造一座6×6格船厂；朝海侧留有开放水槽。海岸层接入前仅校验陆地主锚点。<n/><n/><RichText.Yellow>定位： 海军产能。</>");
 		PreferredIndex = 10;
 		DefaultCooldown = 0.0f;
-		PlacementFootprintCells = FIntPoint(8, 8);
+		PlacementFootprintCells = FIntPoint(6, 6);
 		PlacementPreviewUnit = TSoftObjectPtr<UMassBattleAgentConfigDataAsset>(FSoftObjectPath(TEXT(
 			"/Game/Unit/Actor/Building/Production/Shipyard/Common_Shipyard_CoastalDrydock/Common_Shipyard_CoastalDrydock.Common_Shipyard_CoastalDrydock")));
 	}
@@ -495,7 +495,7 @@ public:
 		CommandTag = FGameplayTag::RequestGameplayTag(FName("RTS.Command.Train.Militia"), false);
 		UnitId = FName(TEXT("Germany_Rifleman_Kar98k"));
 		UnitConfig = TSoftObjectPtr<UObject>(FSoftObjectPath(TEXT(
-			"/Game/Unit/Actor/Army/Infantry/ToonWW2/Germany/Gen_Germany_Rifleman_Kar98k/Germany_Rifleman_Kar98k.Germany_Rifleman_Kar98k")));
+			"/Game/Unit/Actor/Army/Infantry/WW2/Default/Gen_Default_AssaultInfantry_StG44/Default_AssaultInfantry_StG44.Default_AssaultInfantry_StG44")));
 		DisplayName = FText::FromString(TEXT("动员民兵"));
 		Description = FText::FromString(TEXT("基础防御单位。<n/><n/><RichText.Yellow>定位： 轻步兵。</>"));
 		PreferredIndex = 1; // Row 1, Col 2
