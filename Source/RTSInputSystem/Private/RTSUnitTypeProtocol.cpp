@@ -20,6 +20,7 @@
 #include "GameplayTagsManager.h"
 #include "Interfaces/IPluginManager.h"
 #include "Misc/ConfigCacheIni.h"
+#include "Misc/EngineVersionComparison.h"
 #include "Misc/Paths.h"
 #include "Engine/World.h"
 #include "Engine/StaticMesh.h"
@@ -247,7 +248,11 @@ const URTSInputPanelSettings* RTSUnitTypeProtocol::GetSettings()
 
 	UObject::FLoadConfigParams LoadParams;
 	LoadParams.ConfigClass = URTSInputPanelSettings::StaticClass();
+#if UE_VERSION_OLDER_THAN(5, 9, 0)
 	LoadParams.OverrideFile = &PluginDefaults;
+#else
+	LoadParams.OverrideFile_NoThreadSafety = &PluginDefaults;
+#endif
 	// 纯只读加载 INI 配置，严禁在 C++ 中反向修改或覆写 Settings->CommandLoadouts。
 	Settings->LoadConfig(LoadParams);
 	UE_LOG(LogRTSInputSystem, Display,

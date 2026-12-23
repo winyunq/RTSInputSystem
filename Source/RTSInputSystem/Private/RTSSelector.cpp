@@ -3806,8 +3806,8 @@ void URTSSelector::BeginHashGridSelectionForContext(FGameplayTag CommandTag, FVe
 	GetOrCreateBuildPlacementFootprint(PreviewActor);
 	UE_LOG(LogTemp, Display, TEXT("RTSSelector: Visible build-placement preview started for %s (footprint %dx%d, guide radius %d cells at %.1f UU; footprint valid=%s invalid=%s; guide valid=%s invalid=%s)."),
 		*CommandTag.ToString(),
-		FMath::RoundToInt(ActiveHashGridFootprintCells.X),
-		FMath::RoundToInt(ActiveHashGridFootprintCells.Y),
+		FMath::RoundToInt32(ActiveHashGridFootprintCells.X),
+		FMath::RoundToInt32(ActiveHashGridFootprintCells.Y),
 		GuidanceRadiusCells,
 		ActiveHashGridCellSize,
 		Settings ? *Settings->BuildPlacementValidColor.ToString() : TEXT("fallback-green"),
