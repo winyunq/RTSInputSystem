@@ -684,6 +684,25 @@ FSoftObjectPath GenericOfficerConfig()
 	return Protocol ? FSoftObjectPath(Protocol->UnitAssetPath) : FSoftObjectPath();
 }
 
+// Some train buttons still reference removed generic packages. The unit
+// protocol links the same preloaded button to the current common template.
+static FSoftObjectPath ResolveCommonPrototype(FName Command, const FSoftObjectPath& Source)
+{
+	static TMap<TPair<FName, FSoftObjectPath>, FSoftObjectPath> Templates;
+	const TPair<FName, FSoftObjectPath> Key(Command, Source);
+	if (const auto* Found = Templates.Find(Key)) return *Found;
+	if (FPackageName::DoesPackageExist(Source.GetLongPackageName())) return Templates.Add(Key, Source);
+
+	for (const auto& Unit : GetSettings()->MassUnitTypeProtocols)
+	{
+		if (!Unit.UnitAssetPath.StartsWith(TEXT("/Game/Unit/Common/"))) continue;
+		const URTSCommandButton* Button = Unit.ProductionCommand.Get();
+		if (Button && Button->CommandTag.GetTagName() == Command)
+			return Templates.Add(Key, FSoftObjectPath(Unit.UnitAssetPath));
+	}
+	return Source; // A lookup before roster preload must not cache a miss.
+}
+
 static bool HasInfantryVisuals(const FSoftObjectPath& Path)
 {
 	if (!Path.IsValid() || !FPackageName::DoesPackageExist(Path.GetLongPackageName()))
@@ -738,7 +757,8 @@ FSoftObjectPath ResolveFactionUnitConfig(
 		}
 		if (bInfantry)
 		{
-			const FSoftObjectPath Fallback(GenericInfantry);
+			const FSoftObjectPath Fallback(Command == TEXT("RTS.Command.Train.Prototype.Infantry.Unit2")
+				? TEXT("/Game/Unit/Common/Barracks/Infantry/ImprovedInfantry/Unit.Unit") : GenericInfantry);
 			if (Command == TEXT("RTS.Command.Train.Prototype.Infantry.Unit10"))
 			{
 				const auto Officer = GenericOfficerConfig();
@@ -756,7 +776,10 @@ FSoftObjectPath ResolveFactionUnitConfig(
 			return {};
 		}
 	}
-	return ResolveTankVariantConfig(WorldContext, TeamIndex, GenericConfig);
+	const bool bLegacyTemplate = !Command.IsNone() && Path.StartsWith(TEXT("/Game/Unit/Actor/Army/"))
+		&& Path.Contains(TEXT("/Common/"));
+	return ResolveTankVariantConfig(WorldContext, TeamIndex,
+		bLegacyTemplate ? ResolveCommonPrototype(Command, GenericConfig) : GenericConfig);
 }
 
 #if WITH_DEV_AUTOMATION_TESTS

@@ -6,6 +6,7 @@
 #include "Data/RTSCommandGridAsset.h"
 #include "Data/RTSBuiltinCommandButton.h"
 #include "Data/RTSUnitProductionCommandButton.h"
+#include "RTSUnitTypeProtocol.h"
 #include "RTSCmd_BuildFactory.h"
 #include "RTSCityCommands.generated.h"
 
@@ -494,8 +495,7 @@ public:
 	{
 		CommandTag = FGameplayTag::RequestGameplayTag(FName("RTS.Command.Train.Militia"), false);
 		UnitId = FName(TEXT("Germany_Rifleman_Kar98k"));
-		UnitConfig = TSoftObjectPtr<UObject>(FSoftObjectPath(TEXT(
-			"/Game/Unit/Actor/Army/Infantry/WW2/Default/Gen_Default_AssaultInfantry_StG44/Default_AssaultInfantry_StG44.Default_AssaultInfantry_StG44")));
+		UnitConfig = TSoftObjectPtr<UObject>(FSoftObjectPath(RTSUnitTypeProtocol::GenericInfantry));
 		DisplayName = FText::FromString(TEXT("动员民兵"));
 		Description = FText::FromString(TEXT("基础防御单位。<n/><n/><RichText.Yellow>定位： 轻步兵。</>"));
 		PreferredIndex = 1; // Row 1, Col 2
